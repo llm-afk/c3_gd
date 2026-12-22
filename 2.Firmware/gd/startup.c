@@ -12,6 +12,12 @@ void Reset_Handler(void)
     for (unsigned *dst = &_sbss; dst < &_ebss; ) *dst++ = 0;
 #ifndef GD_BOOT
     SystemInit();
+    // GD vendor SystemInit restores the Boot vector base. Rebind the App
+    // before main can start ADC, CAN or the scheduler.
+    SCB->VTOR = (uintptr_t)&g_pfnVectors;
+    __DSB();
+    __ISB();
+    if (SCB->VTOR != (uintptr_t)&g_pfnVectors) for (;;) __WFI();
 #endif
     main();
     for (;;) __WFI();
