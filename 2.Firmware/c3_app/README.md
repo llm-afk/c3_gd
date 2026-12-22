@@ -1,3 +1,5 @@
+> 本仓库默认构建 GD32C103。请以 [GD32 构建和地址表](../gd/README.md) 为准。下方 N32 地址、构建说明和旧电机参数仅供历史参考。
+
 # C3 App
 
 [架构与移植说明](DESIGN.md) · [出厂初值](axis/axis_defaults.c) · [编码器布局](platform/encoder_input.h) · 10422 默认减速比 24，双编码器 24/25 齿。旧参数区的 gear 会覆盖编译默认值。

@@ -1,10 +1,10 @@
 # C3 GD32C103CBT6 中空板失能诊断版
 
-本目录与同级 c3_app、c3_boot 的 codex/gd32c103-hollow 分支配套。使用 C3 System、Axis、FreeRTOS、FlashDB 和 CAN 协议，GD 标准外设库取自 C1 master fd6b823。当前仅完成离线验证。不要将此镜像与 N32 或 C1 的 Boot、App 或升级包混用。
+App、Boot 与本目录在同一仓库 main 分支维护。使用 C3 System、Axis、FreeRTOS、FlashDB 和 CAN 协议，GD 标准外设库取自 C1 master fd6b823。当前仅完成离线验证。不要将此镜像与 N32 或 C1 的 Boot、App 或升级包混用。
 
 ## 构建和测试
 
-从工程根目录运行 python -B 2.Firmware/gd/verify.py。需要 Python 3、arm-none-eabi GCC 工具链、主机 gcc、Git 及 mingw32-make 或 make。脚本不访问硬件。常规 N32 构建入口不变。GD 构建产物位于两个子工程各自的 build/gd，首次烧录应使用带包尾的 bin 文件。ELF 仅用于符号调试。镜像的 Git 字段对应构建时 HEAD，不能唯一标识未提交的工作区。
+从工程根目录运行 python -B 2.Firmware/gd/verify.py。需要 Python 3、arm-none-eabi GCC 工具链、主机 gcc、Git 及 mingw32-make 或 make。脚本不访问硬件。两个子目录默认 Makefile 均使用 gd/gd.mk。GD 构建产物位于两个子工程各自的 build/gd，首次烧录应使用带包尾的 bin 文件。ELF 仅用于符号调试。镜像的 Git 字段对应构建时 HEAD，不能唯一标识未提交的工作区。
 
 |区域|起始地址|大小|
 |---|---|---|
