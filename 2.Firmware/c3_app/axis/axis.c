@@ -5,9 +5,9 @@
 #include <stdatomic.h>
 
 #define OFFSET_WAIT_TICKS (AXIS_FAST_HZ / 10u)
-#define OFFSET_SAMPLES 2000u
+#define OFFSET_SAMPLES (AXIS_FAST_HZ / 10u)
 #define ENCODER_SETTLE_TICKS (AXIS_FAST_HZ / 50u)
-#define OFFSET_LIMIT_A 1.0f
+#include "axis_offset_check.h"
 #define PHASE_TRIP_A 120.0f
 
 static axis_rebuild_t sample_phase;
@@ -177,7 +177,7 @@ static void initialize(axis_phase_current_t raw, bool fresh)
         tracking = true;
     }
     if (tick <= OFFSET_WAIT_TICKS) return;
-    if (peak(raw) > OFFSET_LIMIT_A) {
+    if (!offset_peak_ok(peak(raw))) {
         stop(AXIS_FAULT_CURRENT_OFFSET, AXIS_TASK_FAILED);
         return;
     }
@@ -192,6 +192,10 @@ static void initialize(axis_phase_current_t raw, bool fresh)
         offset_std(offset_m2.ia), offset_std(offset_m2.ib), offset_std(offset_m2.ic),
     };
     axis_offset_stats.samples = n;
+    if (!offset_window_ok(peak(offset_mean), peak(axis_offset_stats.std_a))) {
+        stop(AXIS_FAULT_CURRENT_OFFSET, AXIS_TASK_FAILED);
+        return;
+    }
     if (!tracking || !axis_encoder_fb.pri_valid || !axis_encoder_fb.sec_valid ||
         (!position_ready && !axis_encoder_position_consistent())) {
         stop(AXIS_FAULT_ENCODER, AXIS_TASK_FAILED);

@@ -138,7 +138,7 @@ static bool trace_page(uint8_t *d)
     d[12] = count;
     d[13] = count >> 8;
     d[14] = stage >> 4;
-    d[15] = cal ? 0 : IDENT_DECIMATION / 2; // 0.1 ms units
+    d[15] = cal ? 0 : IDENT_DECIMATION * 10000u / AXIS_FAST_HZ; // 0.1 ms units
     for (unsigned i=0; i<4; ++i) {
         float v = atomic_load_explicit(&t->result[i], memory_order_relaxed);
         memcpy(d+16+4*i, &v, 4);

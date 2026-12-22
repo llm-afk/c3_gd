@@ -1,4 +1,6 @@
 #include "gd_plan.h"
+#include "axis_offset_check.h"
+#include "axis_trace.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -18,6 +20,12 @@ enum { ADC0=0, ADC1=1, TIMER_CCHP_POEN=1<<15, TIMER_CCHP_OAEN=1<<14,
 
 int main(void)
 {
+    assert(GD_TOP==4000 && IDENT_SAMPLES==640 && IDENT_DECIMATION==60);
+    assert(offset_peak_ok(1.4f) && offset_peak_ok(2.f) && !offset_peak_ok(2.01f));
+    assert(!offset_peak_ok(NAN) && !offset_peak_ok(INFINITY));
+    assert(offset_window_ok(.64f,.41f) && offset_window_ok(1.f,.60f));
+    assert(!offset_window_ok(1.01f,.1f) && !offset_window_ok(.2f,.61f));
+    assert(!offset_window_ok(NAN,.1f) && !offset_window_ok(.1f,NAN));
     uint16_t lo,hi;
     assert(gd_window(40,&lo,&hi) && lo==1304 && hi==2792);
     assert(!gd_window(130,&lo,&hi) && !gd_window(NAN,&lo,&hi));
@@ -27,7 +35,7 @@ int main(void)
         axis_pwm_duty_t next={i/40.f,j/40.f,k/40.f},old={.7f,.2f,.5f};
         gd_plan_t p;
         bool ok=gd_plan(old,next,&p);
-        int bad=(i>=38)+(j>=38)+(k>=38);
+        int bad=(i>=39)+(j>=39)+(k>=39);
         assert(ok==(bad<2));
         if (!ok) continue;
         assert(p.first!=p.second && p.first!=p.third && p.second!=p.third);

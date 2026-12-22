@@ -12,8 +12,8 @@ uint32_t kth_cycles(void) { return DWT->CYCCNT; }
 
 static void interval(void)
 {
-    // At 120 MHz, at least 200 ns. Never wait on a stopped cycle counter.
-    __asm volatile (".rept 24\n nop\n .endr" ::: "memory");
+    // At 120 MHz, at least 1 us. Never wait on a stopped cycle counter.
+    __asm volatile (".rept 120\n nop\n .endr" ::: "memory");
 }
 
 static void bus_setup(uint32_t spi, bool slow)

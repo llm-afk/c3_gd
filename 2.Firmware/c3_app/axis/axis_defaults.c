@@ -15,8 +15,13 @@ axis_cfg_t axis_cfg = {
 };
 
 axis_current_cfg_t axis_current_cfg = {
+#ifdef C3_GD
+    .id_bw_hz = 500.0f,
+    .iq_bw_hz = 500.0f,
+#else
     .id_bw_hz = 400.0f,
     .iq_bw_hz = 400.0f,
+#endif
     .resistance_ohm = 0.0458f,
     .ld_h = 0.0000467f,
     .lq_h = 0.0000485f,
@@ -59,7 +64,7 @@ axis_encoder_calib_cfg_t axis_encoder_calib_cfg = {
 axis_offline_ident_cfg_t axis_offline_ident_cfg = {
     .period_s = AXIS_FAST_DT,
     .current_limit_a = 8.0f,
-    .excitation_hz = 1000.0f, // 20 kHz 下每周期 20 拍，降低空载转子摆动的影响
+    .excitation_hz = AXIS_FAST_HZ / 20.f, // 20 samples per excitation cycle
 };
 
 // 临时线性标定，关节侧 N·m 与 q 轴峰值 A。测功机标定后可替换为非等距节点。

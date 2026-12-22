@@ -1,10 +1,11 @@
 #pragma once
 #include "axis_sampling.h"
+#include "axis_timing.h"
 #include <stdint.h>
 #include <stdbool.h>
 
 // TIMER0 = 120 MHz. All timing values below are timer clocks.
-enum { GD_TOP=3000, GD_DEAD=60, GD_ADVANCE=48, GD_GUARD=180, GD_COMMIT=400 };
+enum { GD_TOP=120000000u/(2u*AXIS_FAST_HZ), GD_DEAD=60, GD_ADVANCE=48, GD_GUARD=180, GD_COMMIT=400 };
 #define GD_CODES_PER_A (4096.0f * 0.002f * 7.5f / 3.3f)
 
 typedef struct {

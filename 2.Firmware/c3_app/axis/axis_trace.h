@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "axis_timing.h"
 #include <stdatomic.h>
 
 // Single ISR writer. Each published prefix is immutable until the next run.
@@ -10,11 +11,11 @@ typedef struct {
 } axis_trace_t;
 
 #ifdef C3_GD
-enum { IDENT_DECIMATION = 80 }; // 250 Hz, same 2.56 s trace duration
+enum { IDENT_DECIMATION = AXIS_FAST_HZ / 250u }; // 250 Hz, same 2.56 s trace duration
 #else
 enum { IDENT_DECIMATION = 10 };
 #endif
-enum { CAL_SAMPLES = 256*2+64, IDENT_SAMPLES = 51200 / IDENT_DECIMATION };
+enum { CAL_SAMPLES = 256*2+64, IDENT_SAMPLES = (AXIS_FAST_HZ / 100u) * 256u / IDENT_DECIMATION };
 extern axis_trace_t cal_trace, ident_trace;
 extern _Atomic unsigned cal_points[CAL_SAMPLES], ident_points[IDENT_SAMPLES];
 
