@@ -28,6 +28,11 @@ static void interval(void) { if (cancel_at && !--cancel_at) kth_dma_abort(); }
 #define NVIC_ClearPendingIRQ(x) ((void)(x))
 #define NVIC_EnableIRQ(x) ((void)(x))
 #define NVIC_SetPriority(x,y) assert((y)==1)
+static bool gap;
+static void gap_init(void) { gap=false; }
+static void gap_cancel(void) { gap=false; }
+static void gap_start(void) { gap=true; interval(); }
+static bool gap_elapsed(void) { bool was=gap; gap=false; return was; }
 #include "kth_dma.h"
 static kth_sample_t sample;
 static unsigned failed;
@@ -61,6 +66,8 @@ static void test_dma(void)
         assert(spi_ctl[0]==3 && spi_ctl[1]==3 && !cs_lo[KTH_B]);
         if (k%3==0) complete(KTH_C,frame(k+2));
         complete(KTH_A,frame(k));
+        assert(gap && !cs_lo[KTH_B] && !spi_ctl[0]);
+        TIMER5_IRQHandler();
         assert(cs_lo[KTH_B] && cs_hi[KTH_A] && sample.sequence==k);
         if (k%3==1) complete(KTH_C,frame(k+2));
         complete(KTH_B,frame(k+1));
@@ -70,6 +77,7 @@ static void test_dma(void)
     }
     kth_dma_start();
     complete(KTH_A,frame(1));
+    TIMER5_IRQHandler();
     complete(KTH_B,frame(2)^1);
     complete(KTH_C,frame(3));
     assert(sample.valid==5 && sample.channel[1].crc_errors==1);
@@ -93,6 +101,8 @@ static void test_dma(void)
         kth_dma_start();
         cancel_at=k; // A hold, A-to-B spacing, B setup
         complete(KTH_A,frame(4));
+        TIMER5_IRQHandler();
+        assert(!gap);
         assert(!pending && !spi_ctl[0] && !spi_ctl[1] && sample.sequence==301);
         assert(!mock_ctl[0][1] && !mock_ctl[0][2] && !mock_ctl[1][0] && !mock_ctl[1][1]);
     }

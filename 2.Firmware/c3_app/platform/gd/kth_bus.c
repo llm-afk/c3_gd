@@ -16,6 +16,12 @@ static void interval(void)
     __asm volatile (".rept 120\n nop\n .endr" ::: "memory");
 }
 
+static void register_gap(void)
+{
+    uint32_t start = kth_cycles();
+    for (unsigned n=0; n<4096 && kth_cycles()-start<3600u; ++n) __NOP();
+}
+
 static void bus_setup(uint32_t spi, bool slow)
 {
     spi_parameter_struct cfg;
@@ -45,8 +51,8 @@ void kth_bus_init(void)
     }
     gpio_init(GPIOA, GPIO_MODE_AF_PP, GPIO_OSPEED_50MHZ, GPIO_PIN_5 | GPIO_PIN_7);
     gpio_init(GPIOB, GPIO_MODE_AF_PP, GPIO_OSPEED_50MHZ, GPIO_PIN_3 | GPIO_PIN_5);
-    gpio_init(GPIOA, GPIO_MODE_IN_FLOATING, GPIO_OSPEED_50MHZ, GPIO_PIN_6);
-    gpio_init(GPIOB, GPIO_MODE_IN_FLOATING, GPIO_OSPEED_50MHZ, GPIO_PIN_4);
+    gpio_init(GPIOA, GPIO_MODE_IPD, GPIO_OSPEED_50MHZ, GPIO_PIN_6);
+    gpio_init(GPIOB, GPIO_MODE_IPD, GPIO_OSPEED_50MHZ, GPIO_PIN_4);
     bus_setup(SPI0, false);
     bus_setup(SPI2, false);
 }
@@ -85,10 +91,44 @@ bool kth_transfer(unsigned i, uint32_t tx, uint32_t *rx)
     ok = ok && ready(spi, SPI_STAT_TRANS, 0, start, limit);
     interval();
     GPIO_BOP(dev->port) = dev->cs;
-    interval();
+    register_gap();
     if (!ok || write) bus_setup(spi, false);
     if (ok) *rx = reply;
     return ok;
+}
+
+// APB1 timer clock 120 MHz. One pulse per A completion, no active waiting.
+static void gap_cancel(void)
+{
+    TIMER_CTL0(TIMER5) = TIMER_CTL0_SPM;
+    TIMER_INTF(TIMER5) = 0;
+    NVIC_ClearPendingIRQ(TIMER5_IRQn);
+}
+
+static void gap_init(void)
+{
+    rcu_periph_clock_enable(RCU_TIMER5);
+    timer_deinit(TIMER5);
+    TIMER_PSC(TIMER5) = 0;
+    TIMER_CAR(TIMER5) = 960u - 1u;
+    TIMER_SWEVG(TIMER5) = TIMER_SWEVG_UPG;
+    gap_cancel();
+    TIMER_DMAINTEN(TIMER5) = TIMER_DMAINTEN_UPIE;
+    NVIC_SetPriority(TIMER5_IRQn,1);
+    NVIC_EnableIRQ(TIMER5_IRQn);
+}
+
+static void gap_start(void)
+{
+    TIMER_CNT(TIMER5) = 0;
+    TIMER_CTL0(TIMER5) = TIMER_CTL0_SPM | TIMER_CTL0_CEN;
+}
+
+static bool gap_elapsed(void)
+{
+    if (!(TIMER_INTF(TIMER5) & TIMER_INTF_UPIF)) return false;
+    TIMER_INTF(TIMER5) = 0;
+    return true;
 }
 
 #include "kth_dma.h"

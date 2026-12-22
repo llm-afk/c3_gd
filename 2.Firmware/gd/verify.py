@@ -21,7 +21,7 @@ for key, addr, limit in (("boot",0x08000000,7168), ("app",0x08002000,57344)):
     assert vectors[0]==0x20008000
     if key=="boot":
         assert unpack_from("<4I",data,0x220)==(0x31423343,0x08001c00,0x08010000,57344)
-    indices = [1,2] if key=="boot" else [1,2,11,14,15,28,29,34,36,43,72,73]
+    indices = [1,2] if key=="boot" else [1,2,11,14,15,28,29,34,36,43,70,72,73]
     handlers = {vectors[i] for i in indices}
     assert len(handlers)==len(indices) and all(addr<x<addr+len(data)-39 and x&1 for x in handlers)
     print("PASS",key,len(data),"bytes, vectors and CRC",flush=True)

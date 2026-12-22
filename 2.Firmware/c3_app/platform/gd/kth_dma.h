@@ -27,6 +27,7 @@ void kth_dma_abort(void)
 {
     cancelled = true;
     pending = 0;
+    gap_cancel();
     lane_stop(&primary);
     lane_stop(&secondary);
     for (unsigned i=0; i<KTH_COUNT; ++i) release_cs(i);
@@ -34,6 +35,7 @@ void kth_dma_abort(void)
 
 void kth_dma_init(void)
 {
+    gap_init();
     rcu_periph_clock_enable(RCU_DMA0);
     rcu_periph_clock_enable(RCU_DMA1);
     kth_dma_abort();
@@ -115,13 +117,19 @@ static void finish_lane(const lane_t *l, unsigned i)
         return;
     }
     if (i==KTH_A && pending) {
-        interval();
-        if (!cancelled) launch(&primary,KTH_B);
-        if (cancelled) kth_dma_abort(); // deadline IRQ preempted the launch
+        gap_start();
+        if (cancelled) gap_cancel();
     } else if (!pending) {
         __DMB();
         gd_encoder_done(true);
     }
+}
+
+void TIMER5_IRQHandler(void)
+{
+    if (!gap_elapsed() || cancelled || (pending & 3u) != (1u<<KTH_B)) return;
+    launch(&primary,KTH_B);
+    if (cancelled) kth_dma_abort();
 }
 
 void DMA0_Channel1_IRQHandler(void) { finish_lane(&primary,(pending & 1u) ? KTH_A : KTH_B); }
