@@ -1,0 +1,11 @@
+#pragma once
+#include "gd32c10x_dbg.h"
+#include "gd32c10x_gpio.h"
+#include "gd32c10x_rcu.h"
+#include "gd32c10x_fmc.h"
+#include "gd32c10x_spi.h"
+#include "gd32c10x_adc.h"
+#include "gd32c10x_dma.h"
+#include "gd32c10x_can.h"
+#include "gd32c10x_timer.h"
+#include "gd32c10x_misc.h"

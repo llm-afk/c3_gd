@@ -1,0 +1,27 @@
+MCP jlink-mcp-server 0.7.3
+MCP mcTest-mcp-idle 1.30.0
+MCP mcTest-mcp 1.30.0
+PROBES [{'serial_number': '174504233', 'product_name': 'J-Link', 'firmware_version': 'Unknown', 'hardware_version': None, 'connection_type': 'USB'}]
+POWER {'pre': {'event': 'ready', 't': 17020.765, 'status': 'standby', 'voltage': 0.0, 'current': 0.0}, 'live': {'event': 'cv', 't': 17022.359, 'status': 'cv', 'voltage': 48.0099983215332, 'current': 0.0, 'remaining': 53.60900000000038}}
+jlink.session 822d77717eb846ff81c056fe9e563e11 {'chip': 'N32H473CE', 'serial_number': '174504233', 'actual_serial_number': '174504233', 'interface': 'SWD', 'architecture': 'cortex-m', 'requested_speed_khz': 4000, 'speed_khz': 4000, 'svd_device': None}
+STATUS {'bk': '0x1c64', 'state': 1, 'fault': 0, 'latched': 0, 'pwm': 0, 'enc': (45515, 12018, 1, 1), 'sys': 2, 'gear': 24.0}
+jlink.control halt halted
+jlink.firmware verify build_slim readback 0db6a215c3b9ae9d8f5e6da115b920f306e1cc5f9464d831496f5104324d5679
+jlink.control reset halted
+jlink.firmware program obj readback 506b344b12ad645780fb982c7a0cd9216f9198e4402b96322f01390e2c63b069
+jlink.control reset running
+CAPTURE 79a4b274e12846e49089e0409ea7a401 {'acs500': {'count': 30, 'rate_hz': 273.0571, 'repeated_timestamps': 0, 'median_ms': 3.5445, 'p95_ms': 4.1669, 'max_gap_ms': 4.8655}, 'wh6503': {'count': 30, 'rate_hz': 116.6057, 'repeated_timestamps': 0, 'median_ms': 8.51, 'p95_ms': 8.9376, 'max_gap_ms': 9.6414}, 'encoder': {'count': 30, 'rate_hz': 458.1257, 'repeated_timestamps': 0, 'median_ms': 2.0309, 'p95_ms': 2.9318, 'max_gap_ms': 3.304}} {'acs500': {'speed_rpm': 0.0, 'torque_nm': 0.0, 'current_a': 0.0, 'voltage_v': 0.0, 'power_kw': 0.0, 'frequency_hz': 0.0, 'dc_voltage_v': 569.3244018554688, 'status_word': 576, 'running': False, 'fault': False, 'warning': False}, 'wh6503': {'motor1_speed': 0.0, 'motor1_torque': -0.2114843875169754, 'motor1_shaft_power': -0.0, 'a_voltage': 0.0, 'a_current': 0.0, 'd_voltage': 48.13092803955078, 'd_current': 0.0, 'd_power': 2.9717555046081543, 'sum_voltage': 0.0, 'sum_current': 0.0, 'sum_power': 0.0, 'd_dc_voltage': 48.049598693847656, 'd_dc_current': 0.061537452042102814, 'd_dc_power': 2.9717555046081543}, 'encoder': {'angle': 118.07835102081299, 'counts': 2751425.0}}
+STATUS {'bk': '0x1c64', 'state': 1, 'fault': 0, 'latched': 0, 'pwm': 0, 'enc': (45524, 12002, 1, 1), 'sys': 2, 'gear': 24.0}
+STARTUP (1, 1, 10000, 4)
+WINDOW 0 [399999994, 329572278, 44000, 8016210, 40000, 47479519, 1123, 1715, 9990, 10013, 0, 0, 0, 0, 0, 0, 45462, 45561, 11966, 12046, 37778, 37142, 0, 0, 0, 0, 0, 0, 0, 36000, 0, 0, 4000]
+WINDOW 1 [399999999, 329571112, 44000, 8016180, 40000, 47479595, 1123, 1715, 9990, 10013, 0, 0, 0, 0, 0, 0, 45456, 45553, 11966, 12052, 37688, 37162, 0, 0, 0, 0, 0, 0, 0, 36000, 0, 0, 4000]
+WINDOW 2 [400000003, 329582123, 44000, 8016448, 40000, 47478844, 1123, 1715, 9990, 10013, 0, 0, 0, 0, 0, 0, 45457, 45559, 11968, 12044, 37725, 37196, 0, 0, 0, 0, 0, 0, 0, 36000, 0, 0, 4000]
+WINDOW 3 [399999998, 336649844, 44000, 8190366, 40000, 0, 4294967295, 0, 4294967295, 0, 0, 0, 0, 0, 0, 0, 4294967295, 0, 4294967295, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+jlink.control reset halted
+jlink.firmware program build_slim readback 0db6a215c3b9ae9d8f5e6da115b920f306e1cc5f9464d831496f5104324d5679
+jlink.control reset running
+STATUS {'bk': '0x1c64', 'state': 1, 'fault': 0, 'latched': 0, 'pwm': 0, 'enc': (45499, 12008, 1, 1), 'sys': 2, 'gear': 24.0}
+ELF matched
+POWER_LIVE {'event': 'cv', 't': 17038.015, 'status': 'cv', 'voltage': 48.0099983215332, 'current': 0.0, 'remaining': 37.95300000000134}
+C3 {'axis_fb.position_rad': 0.012108062393963337, 'axis_fb.speed_rad_s': -0.002155340276658535, 'axis_fb.iq_cmd_a': 0.0, 'axis_fb.iq_measured_a': 0.017547154799103737, 'axis_fb.vbus_v': 47.52853775024414, 'axis_fb.motor_c': 17.937602996826172, 'axis_fb.driver_c': 17.987220764160156, 'axis_fb.output_torque_nm': 0.04989298805594444, 'axis_fb.pwm_enabled': False, 'axis_fb.fault_latched': 0} 205.67375886049348 Hz 16.00000000325963 ms max
+OFF {'final': {'event': 'off', 't': 17038.828, 'status': 'standby', 'voltage': 0.0, 'current': 0.0, 'reason': 'stop/eof'}, 'samples': 88, 'peak_abs_current': 0.0}

@@ -1,0 +1,45 @@
+#pragma once
+#include "axis_sampling.h"
+#include <stdint.h>
+#include <stdbool.h>
+
+// TIMER0 = 120 MHz. All timing values below are timer clocks.
+enum { GD_TOP=3000, GD_DEAD=60, GD_ADVANCE=48, GD_GUARD=180, GD_COMMIT=400 };
+#define GD_CODES_PER_A (4096.0f * 0.002f * 7.5f / 3.3f)
+
+typedef struct {
+    unsigned first, second, third;
+    uint16_t cmp[3];
+} gd_plan_t;
+
+static inline bool gd_window(float amps, uint16_t *low, uint16_t *high)
+{
+    // Reserve headroom near both rails. Never silently saturate an invalid setting.
+    if (!(amps >= 1.f && amps <= 100.f)) return false;
+    unsigned span = (unsigned)(amps * GD_CODES_PER_A);
+    *low = 2048u - span;
+    *high = 2048u + span;
+    return true;
+}
+
+static inline bool gd_plan(axis_pwm_duty_t old, axis_pwm_duty_t next, gd_plan_t *p)
+{
+    const float duty[] = {next.duty_a, next.duty_b, next.duty_c};
+    const float prev[] = {old.duty_a, old.duty_b, old.duty_c};
+    p->third = axis_next_rebuild(old, next);
+    p->first = p->third == 0 ? 1 : 0;
+    p->second = p->third == 2 ? 1 : 2;
+    for (unsigned i=0; i<3; i++) {
+        if (!(duty[i]>=0 && duty[i]<=1 && prev[i]>=0 && prev[i]<=1)) return false;
+        p->cmp[i] = (uint16_t)(duty[i]*GD_TOP + 0.5f);
+        if (i!=p->third && (p->cmp[i]>GD_TOP-GD_GUARD ||
+                            prev[i]*GD_TOP>GD_TOP-GD_GUARD)) return false;
+    }
+    return true;
+}
+
+// Two conversions per ADC. Never connect the same input to both ADCs at once.
+static inline uint32_t gd_sequence(unsigned first, unsigned second)
+{
+    return (1u<<20) | (first<<10) | (second<<15);
+}

@@ -1,0 +1,6 @@
+/build/
+/build_slim/
+/.claude/
+/.codex/
+/.mcp.json
+/build_1k/

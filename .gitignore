@@ -1,0 +1,29 @@
+# 本地备份、构建产物与工具缓存，一律不入库
+_backups/
+_*.zip
+2.Firmware/_backup_*/
+
+# 固件构建产物（两个子模块各自也有 .gitignore，这里是顶层兜底）
+2.Firmware/*/build/
+2.Firmware/*/.venv/
+2.Firmware/*/captures/
+
+# 编辑器与本机 AI 工具配置
+.vscode/
+.idea/
+.claude/
+.codex/
+.mcp.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 本机快捷方式包含绝对路径
+/3.Software/**/*.lnk

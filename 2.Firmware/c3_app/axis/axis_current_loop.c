@@ -1,0 +1,84 @@
+#include "axis_current_loop.h"
+
+axis_current_cmd_t axis_current_cmd;
+axis_current_fb_t axis_current_fb;
+axis_pwm_duty_t axis_current_output;
+axis_dq_t axis_current_voltage_v;
+axis_dq_t axis_current_measured_a;
+
+static axis_dq_t kp;
+static axis_dq_t ki_half_dt;
+static axis_dq_t kaw;
+static axis_dq_t integral_v;
+static axis_dq_t prev_error_a;
+static float voltage_scale;
+static float angle_scale;
+
+void axis_current_loop_init(void)
+{
+    const axis_current_cfg_t *cfg = &axis_current_cfg;
+    const float wd = AXIS_TWO_PI_F * cfg->id_bw_hz;
+    const float wq = AXIS_TWO_PI_F * cfg->iq_bw_hz;
+    const float rt = cfg->resistance_ohm * cfg->period_s;
+
+    /* Kp = Lω，Ki = Rω。梯形积分每拍使用 Ki × T / 2。 */
+    kp = (axis_dq_t){wd * cfg->ld_h, wq * cfg->lq_h};
+    ki_half_dt = (axis_dq_t){0.5f * wd * rt, 0.5f * wq * rt};
+    kaw.d = axis_clamp(rt / (cfg->ld_h + 0.5f * rt), 0.0f, 1.0f);
+    kaw.q = axis_clamp(rt / (cfg->lq_h + 0.5f * rt), 0.0f, 1.0f);
+    voltage_scale = cfg->modulation * AXIS_INV_SQRT3_F;
+    angle_scale = cfg->pwm_delay_s / AXIS_TWO_PI_F;
+
+    integral_v = (axis_dq_t){0};
+    axis_current_voltage_v = (axis_dq_t){0};
+    axis_current_measured_a = (axis_dq_t){0};
+    prev_error_a = (axis_dq_t){0};
+    axis_current_output = (axis_pwm_duty_t){0.5f, 0.5f, 0.5f};
+}
+
+axis_sincos_t axis_current_observe(void)
+{
+    const axis_sincos_t trig = axis_sincos(axis_current_fb.theta_e);
+    axis_current_measured_a = axis_abc_to_dq(axis_current_fb.current, trig);
+    return trig;
+}
+
+void axis_current_loop(void)
+{
+    const axis_current_cfg_t *cfg = &axis_current_cfg;
+    const axis_current_fb_t *fb = &axis_current_fb;
+    const axis_dq_t ref_a = {axis_current_cmd.id, axis_current_cmd.iq};
+
+    /* 反馈用采样时刻的角度。目标电流按矢量等比例限幅。 */
+    axis_sincos_t trig = axis_current_observe();
+    const axis_dq_t current = axis_current_measured_a;
+    const axis_dq_t target = axis_limit_dq(ref_a, cfg->current_limit_a);
+    const axis_dq_t error = {target.d - current.d, target.q - current.q};
+
+    integral_v.d += ki_half_dt.d * (error.d + prev_error_a.d);
+    integral_v.q += ki_half_dt.q * (error.q + prev_error_a.q);
+    prev_error_a = error;
+
+    /* PI 输出叠加交叉耦合与反电动势前馈。 */
+    const float omega = fb->omega_e_rad_s;
+    const axis_dq_t request_v = {
+        .d = kp.d * error.d + integral_v.d - omega * cfg->lq_h * current.q,
+        .q = kp.q * error.q + integral_v.q + omega * (cfg->ld_h * current.d + cfg->flux_wb),
+    };
+
+    /* 电压矢量限幅，回算差值抑制积分饱和。 */
+    const axis_dq_t applied_v = axis_limit_dq(request_v, fb->vbus_v * voltage_scale);
+    axis_current_voltage_v = applied_v;
+    integral_v.d += kaw.d * (applied_v.d - request_v.d);
+    integral_v.q += kaw.q * (applied_v.q - request_v.q);
+
+    /* 延迟补偿只作用于逆 Park。 */
+    const uint16_t pwm_angle = axis_advance_angle(fb->theta_e, omega * angle_scale);
+    if (pwm_angle != fb->theta_e) {
+        trig = axis_sincos(pwm_angle);
+    }
+
+    const float inv_vbus = 1.0f / fb->vbus_v;
+    const axis_dq_t normalized = {applied_v.d * inv_vbus, applied_v.q * inv_vbus};
+    axis_current_output = axis_svpwm(normalized, trig);
+}
