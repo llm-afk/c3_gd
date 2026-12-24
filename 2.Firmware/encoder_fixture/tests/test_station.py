@@ -127,5 +127,6 @@ class Bench(unittest.TestCase):
             if mask==4:self.assertFalse(sent)
             else:
                 self.assertEqual(sent[0],mask&3)
-                self.assertEqual(events,['channels','pre','done'])
+                self.assertIn('live',events)
+                self.assertEqual([k for k in events if k!='live'],['channels','pre','done'])
 if __name__=='__main__':unittest.main()

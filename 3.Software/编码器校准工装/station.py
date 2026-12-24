@@ -124,8 +124,15 @@ def settled(data,status):
         return None
     return tail
 
+class CalibrationFailed(RuntimeError):pass
+
+def timed_out(s,mask,drops):
+    return (s[2]==6 and not s[3] and s[14]==drops and not s[15] and s[16]==3 and not s[19]
+            and any(s[5+i]==15 and s[9+i]==0 for i in range(2) if mask&(1<<i)))
+
 def stream(j,path,say,stop,calibrate,show):
     start=last=time.monotonic()
+    next_view=0;cursor=0
     ping=0;armed=None;pre=False;prev=None
     rx=bytearray();buf=bytearray();s=None
     with (path/'raw.bin').open('xb') as raw,(path/'status.bin').open('xb') as statuses:
@@ -144,11 +151,18 @@ def stream(j,path,say,stop,calibrate,show):
                 check(s[0]==0x31434645,'固件帧头不符')
                 last=now
                 if armed:
+                    if timed_out(s,mask,drops):
+                        say('校准未成功')
+                        raise CalibrationFailed('校准未成功')
                     check(s[2]<5 and not s[15] and not s[19] and s[16]==3 and s[14]==drops,'工装保护停止 '+str(s))
                     check(now-armed<.6 or s[2] in (3,4),'启动未通过')
                     if prev!=s[1]//5000:
                         prev=s[1]//5000
                         say(f'{now-armed:.1f} s   A 0x72={s[7]:02X} 0x16={s[9]:02X}   B 0x72={s[8]:02X} 0x16={s[10]:02X}')
+            if calibrate and s and now>=next_view:
+                end=len(buf)//20*20
+                show('live',(s[1]/10000,s[12],s[13],b''.join(buf[i:i+20] for i in range(max(cursor,end-6000),end,100))))
+                cursor=end;next_view=now+.1
             if s and not armed:
                 check(now-start<6,'未收到稳定连续的失能数据，请核对采样与 RTT')
                 tail=settled(buf,s)

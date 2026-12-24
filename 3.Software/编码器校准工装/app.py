@@ -1,7 +1,8 @@
 import os,threading,queue,time,datetime
 from tkinter import Tk,Frame,Label,Button,StringVar,OptionMenu,messagebox,filedialog
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from station import hardware,HERE,Path
+from live import Live
+from station import CalibrationFailed,hardware,HERE,Path
 from curves import curves,draw,COLORS
 MODES=['仅检测三路','检测并校准 A / B','恢复原始 Flash']
 DETECT,CALIBRATE,RESTORE=MODES
@@ -29,6 +30,8 @@ class App:
         self.note=StringVar()
         Label(w,textvariable=self.note,bg=BG,fg=INK,anchor='w',font=('Microsoft YaHei',10)).pack(fill='x',padx=22,pady=4)
         self.area=Frame(w,bg='white')
+        self.live=Live(self.area)
+        self.live.pack(side='bottom',fill='x')
         self.canvas=None;self.pair=[None,None]
         self.stopbtn.config(state='disabled')
         self.mode.trace_add('write',self.mode_changed)
@@ -43,10 +46,11 @@ class App:
         }[mode])
         self.channels(['待检测' if mode!=RESTORE else '不检测']*3)
         self.pair=[None,None]
+        self.live.reset()
         self.area.pack_forget()
         if mode==CALIBRATE:
             self.area.pack(expand=True,fill='both',padx=19,pady=10)
-        self.w.geometry('1120x830' if mode==CALIBRATE else '1120x250')
+        self.w.geometry('1120x860' if mode==CALIBRATE else '1120x250')
         self.render(None)
     def channels(self,labels):
         for i,b in enumerate(self.cards):b.config(text=['A    XY','B    XY','C    4Z'][i]+'     '+labels[i])
@@ -70,6 +74,7 @@ class App:
         if not messagebox.askokcancel('确认工装模式',extra+'\n仅限匹配的 10 对极 GD32C103CB 台架。确认目标已失能、供电稳定、无其他控制端，允许暂停、复位和刷写。',default='cancel'):return
         self.path=HERE/'records'/(datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
         self.path.mkdir(parents=True)
+        self.live.reset()
         self.busy=True;self.stop.clear();self.stopbtn.config(state='normal')
         self.menu.config(state='disabled');self.go.config(state='disabled')
         self.channels(['待检测' if mode!=RESTORE else '不检测']*3);self.pair=[None,None];self.render(None)
@@ -80,6 +85,8 @@ class App:
         def work():
             try:
                 hardware(self.path,say,self.stop,mode==CALIBRATE,show,recovery)
+            except CalibrationFailed:
+                show('failed',None)
             except Exception as e:
                 show('error',str(e))
             finally:show('end',None)
@@ -88,6 +95,11 @@ class App:
         try:
             while not self.events.empty():
                 k,x=self.events.get()
+                if k=='live':self.live.update_data(*x)
+                if k=='failed':
+                    self.note.set('校准未成功')
+                    self.pair[1]=False
+                    self.render(None)
                 if k=='channels':self.channels(x)
                 if k=='note':self.note.set(x)
                 if k in ('pre','done'):
