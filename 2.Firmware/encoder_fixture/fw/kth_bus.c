@@ -129,3 +129,60 @@ bool kth_read_bc_parallel(uint32_t *b,uint32_t *c)
 #include "gd_plan.h"
 #include "kth_dma.h"
 #endif
+
+// KTH7115 section 7.6: exactly 24 clocks under one B select. No device ACK.
+// The motor and DMA scan have been permanently parked before entering here.
+static bool mtp_b_send24(void){
+    static const uint8_t bytes[]={0x22,0x55,0xaa};
+    bus_setup(SPI0,true);
+    spi_disable(SPI0);
+    SPI_CTL0(SPI0)&=~SPI_CTL0_FF16;
+    spi_enable(SPI0);
+    interval();
+    if((SPI_STAT(SPI0)&(SPI_STAT_RBNE|SPI_STAT_TRANS)) ||
+       (SPI_CTL0(SPI0)&SPI_CTL0_FF16))return false;
+    uint32_t start=kth_cycles();
+    bool ok=true;
+    GPIO_BC(GPIOA)=GPIO_PIN_15;
+    interval();
+    for(unsigned n=0;n<3;n++){
+        if(!ready(SPI0,SPI_STAT_TBE,SPI_STAT_TBE,start,6000u)){ok=false;break;}
+        SPI_DATA(SPI0)=bytes[n];
+        if(!ready(SPI0,SPI_STAT_RBNE,SPI_STAT_RBNE,start,6000u)){ok=false;break;}
+        (void)SPI_DATA(SPI0);
+    }
+    ok=ok && ready(SPI0,SPI_STAT_TRANS,0,start,6000u);
+    interval();
+    GPIO_BOP(GPIOA)=GPIO_PIN_15;
+    return ok;
+}
+static bool b_matches(uint8_t addr,uint8_t value,uint8_t mask){
+    uint8_t v;
+    return kth_read_reg(KTH_B,addr,&v)==KTH_OK && (v&mask)==value;
+}
+static bool b_profile(void){
+    return b_matches(0x19,6,255) && b_matches(0x11,0xb4,255) &&
+           b_matches(0x12,1,7) && b_matches(0x0d,0x88,255) &&
+           b_matches(6,0,255) && b_matches(7,0,127);
+}
+unsigned fixture_b_program(void){
+    static bool used;
+    if(used || !stopped || gd_sweep_active() || (TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN))return 4;
+    used=true;
+    register_gap();
+    bus_setup(SPI0,false);
+    if(!b_profile() || !b_matches(0x16,0,255) || !b_matches(0x72,0,0xf0))return 4;
+    uint32_t rx;
+    if(!kth_transfer(KTH_B,0x20240101u,&rx) ||
+       !kth_transfer(KTH_B,0x33160800u,&rx) || !b_matches(0x16,8,255) ||
+       gd_sweep_active() || (TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN)){
+        kth_transfer(KTH_B,0x20241231u,&rx);
+        return 4;
+    }
+    return mtp_b_send24()?1:5;
+}
+bool fixture_b_finish(void){
+    uint32_t rx;
+    bus_setup(SPI0,false);
+    return kth_transfer(KTH_B,0x20241231u,&rx) && b_matches(0x16,8,255) && b_profile();
+}

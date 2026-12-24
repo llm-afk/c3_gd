@@ -27,6 +27,12 @@ with tempfile.TemporaryDirectory() as temp:
  ('    com_can_init();',''),('        TASK(com_can_task,    can_stack,    2),',''),
  ('        TASK(sys_params_task, params_stack, 1),',''),('    static StackType_t can_stack[384];',''),('    static StackType_t params_stack[512];',''))
  change(app/'app/sys_params.c',('    if (state != COLD) return sys_fb.calibrated;','    state=IDLE; return false; // Fixture uses compile-time settings only.'))
+ change(app/'axis/axis.c',
+  ('if (fb.state==AXIS_SWEEP) gd_sweep_end(fault!=AXIS_FAULT_NONE);','if (fb.state==AXIS_SWEEP) { extern volatile uint32_t diag10[8]; diag10[5]=1u<<31|((uint32_t)fault<<16)|(uint32_t)result; gd_sweep_end(fault!=AXIS_FAULT_NONE); }'),
+  ('} else if (changed || cmd->state != fb.state) {','} else if (changed || cmd->state != fb.state) { extern volatile uint32_t diag10[8]; if(fb.state==AXIS_SWEEP) diag10[6]|=0x10000000u|((unsigned)changed<<24)|((unsigned)cmd->state<<16);'))
+ change(app/'app/sys_control.c',
+  ('select_state(AXIS_IDLE);','do { extern volatile uint32_t diag10[8]; if(axis_cmd.state==AXIS_SWEEP)diag10[6]|=__LINE__; select_state(AXIS_IDLE); } while(0);'),
+  ('axis_publish(hold ? &off : &axis_cmd, accept_result);','if(hold && axis_cmd.state==AXIS_SWEEP){extern volatile uint32_t diag10[8];diag10[6]|=0x40000000u;} axis_publish(hold ? &off : &axis_cmd, accept_result);'))
  for name,target,args in [('c3_boot','gd',[]),('c3_app','gd_drag_abc',['ID_DRAG=1','DRAG_ABC=1'])]:
   subprocess.run(['mingw32-make','-s','-j6','-f','../gd/gd.mk','PYTHON='+sys.executable,*args],cwd=root/name,check=True)
   file=root/name/'build'/target/('gd_boot.bin' if not args else target+'.bin')
@@ -35,4 +41,4 @@ with tempfile.TemporaryDirectory() as temp:
  syms=subprocess.check_output(['arm-none-eabi-nm',file.with_suffix('.elf')],text=True)
  addr=next(int(s.split()[0],16) for s in syms.splitlines() if s.endswith(' _SEGGER_RTT'))
  (out/'fixture.bin').write_bytes(image)
- (out/'image.json').write_text(json.dumps(dict(id_a=10,rpm=150,gain=['0xA7','0xB4','0x00'],rtt=addr,boot_size=len(boot),sha256=hashlib.sha256(image).hexdigest()),indent=2))
+ (out/'image.json').write_text(json.dumps(dict(id_a=20,rpm=600,hz=10000,initial_b_ctrl=8,manual_b_mtp=1,mask=2,ctrl=24,voltage=[20,70],words=38,gain=['0xB4','0xB4','0x00'],rtt=addr,boot_size=len(boot),sha256=hashlib.sha256(image).hexdigest()),indent=2))

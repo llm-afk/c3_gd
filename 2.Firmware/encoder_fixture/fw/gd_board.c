@@ -21,7 +21,7 @@ enum { BOARD_COMMISSIONED = 0 };
 #include <math.h>
 #include "FreeRTOS.h"
 #include "task.h"
-volatile uint32_t gd_diag[19];
+volatile uint32_t gd_diag[19], diag10[8];
 #ifdef GD_PLANE_TEST
 volatile uint32_t gd_planes[3];
 #endif
@@ -109,6 +109,7 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
     Platform_RtosFail();
 }
 
+bool fixture_b_register_slot(void){return latest.channel[KTH_B].status==KTH_DISABLED;}
 static bool board_read(unsigned i, uint16_t *angle)
 {
     if (!(latest.usable & (1u << i))) return false;
@@ -571,11 +572,13 @@ typedef struct {
 #endif
 } drag_packet_t;
 _Static_assert(sizeof(drag_packet_t)==DRAG_SIZE && AXIS_FAST_HZ==10000, "drag RTT layout");
+extern volatile unsigned fixture_spikes;
 extern volatile uint32_t cal[2][16],request_xy;
 static void report_drag(void)
 {
 #ifdef GD_DRAG_ABC
-    if(latest.sequence%10) return;
+    // One frame per fast tick. Bits 9..11 identify an angle CRC failure.
+    // Bit 4 marks B register slots (not an angle or a failed angle).
     // Preserve time and validity even when a frame is missing. Ignore stale raw values on the host.
     drag_packet_t row={.us=latest.sequence*100u,.a=(latest.valid&1)?latest.channel[0].raw:(uint16_t)((cal[0][7]<<8)|cal[0][5]),
         .b=(latest.valid&2)?latest.channel[1].raw:(uint16_t)((cal[1][7]<<8)|cal[1][5]),.c=latest.channel[KTH_C].raw,
@@ -592,7 +595,9 @@ static void report_drag(void)
         row.ref_ma=(uint16_t)(axis_current_cmd.id*1000.f+.5f);
     }
     extern volatile unsigned after_xy;
-    row.valid|=(request_xy?32:0)|(after_xy?64:0);
+    for(unsigned i=0;i<3;i++)
+        if(latest.channel[i].status==KTH_CRC) row.valid|=1u<<(9+i);
+    row.valid|=(request_xy?32:0)|(after_xy?64:0)|((fixture_spikes&3u)<<7);
     if (!SEGGER_RTT_WriteSkipNoLock(1,&row,sizeof row)) ++drag_drops;
 }
 #endif
@@ -662,6 +667,22 @@ static void stop_scan(axis_fault_t fault, unsigned stage)
     kth_dma_abort();
 #endif
     gd_diag[1] &= ~7u;
+}
+
+// Terminal, disarmed fixture state. No further PWM or DMA sampling before reset.
+bool fixture_park_b(void){
+    uint32_t saved=__get_PRIMASK();
+    __disable_irq();
+    bool ok=gd_stage==3 && !pwm_state() && !gd_sweep_active() &&
+            !(TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN);
+    if(ok){
+        gd_gate_off();
+        stop_scan(AXIS_FAULT_NONE,7);
+        __DSB();
+        ok=!pwm_state() && !gd_sweep_active();
+    }
+    __set_PRIMASK(saved);
+    return ok;
 }
 
 // Slow-task backstop for a stopped trigger. No motor command can restart sampling.
@@ -847,6 +868,12 @@ void TIMER0_Channel_IRQHandler(void)
 #ifdef GD_DUAL_BENCH
     capture_pair();
 #endif
+    if(gd_sweep_active()){
+        unsigned adc=analog[3], bounds=diag10[7],lo=bounds&65535u,hi=bounds>>16;
+        if(!bounds || adc<lo)lo=adc;
+        if(adc>hi)hi=adc;
+        diag10[7]=lo|(hi<<16);
+    }
     // 10k dividers, B3950 motor and B3900 board. Round the 80 C boundary toward earlier shutdown.
     if(gd_sweep_active() && (analog[4]<=462 || analog[4]>=2700 ||
         analog[5]<=473 || analog[5]>=2700))shut_down(AXIS_FAULT_CONFIG);

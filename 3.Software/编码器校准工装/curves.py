@@ -1,62 +1,193 @@
-"""Relative tracking error, not an absolute INL measurement."""
-from station import rows,check,np
-from matplotlib.figure import Figure
-from matplotlib import rcParams
-rcParams.update({'font.family':'Microsoft YaHei','axes.unicode_minus':False})
+"""B relative error for the fixture's 10 pole pairs and 100 Hz command."""
+import numpy as np
+from station import rows
 COLORS=['#008682','#d76824','#7355bd']
-class Series(dict):
+PERIOD=1000
+START=53000
+POST=160000
+
+ORDERS=np.arange(1,61)
+TURN_HZ=10000/PERIOD
+
+from collections import deque
+WINDOW=50
+HZ=np.fft.rfftfreq(WINDOW*PERIOD,1/10000)[1:3001]
+HANN=np.hanning(WINDOW*PERIOD+1)[:-1]
+
+def complete_errors(err,valid):
+    if valid.all():return err
+    return np.interp(np.arange(PERIOD),np.flatnonzero(valid),err,period=PERIOD)
+
+def order_spectrum(err,valid):
+    err=complete_errors(err,valid)
+    return np.abs(np.fft.rfft(err-err.mean())[ORDERS])*(2/PERIOD)
+
+class RollingFFT:
     def __init__(self):
-        super().__init__()
-        self.warnings=set()
-def curves(data,mask,post):
-    m=rows(data)
-    run=m[m[:,9]!=65535]
-    check(len(run)>20000,'记录过短')
-    t=run.copy().view('<u4')[:,0]
-    check(np.all(np.diff(t)==1000),'RTT 有缺帧，停止误差评估')
-    theta=np.unwrap(run[:,4].astype(float),period=65536)*36/65536
-    start=np.flatnonzero(run[:,8]&64)[0]+150 if post else 5450
-    end=start+15000
-    check(end<=len(run) and (post or not np.any(run[start:end,8]&32)),'匀速窗口不足')
-    result=Series()
-    for k,ratio in enumerate((1,1,30/(23*30.25))):
-        if not mask&(1<<k):continue
-        ok=(run[start:end,8]&(1<<k))>0
-        if ok.mean()<.995:continue
-        x=theta[start:end][ok]*ratio
-        y=np.unwrap(run[start:end,k+5][ok].astype(float),period=65536)*360/65536
-        if abs(abs(y[-1]-y[0])/(x[-1]-x[0])-1)>.15:continue
-        if np.max(abs(np.diff(y)))>8:result.warnings.add(k)
-        ref=x*np.sign(y[-1]-y[0])
-        mid=np.mean(y-ref)
-        phase=(ref+mid)%360
-        err=y-ref-mid
+        self.parts=deque(maxlen=WINDOW)
+        self.previous=None
+    def add(self,tick,stage,err,valid):
+        if self.previous!=(tick,stage):
+            self.parts.clear()
+        self.previous=(tick+PERIOD*100,stage)
+        self.parts.append(complete_errors(err,valid))
+        if len(self.parts)<WINDOW:return None
+        y=np.concatenate(self.parts)
+        return np.abs(np.fft.rfft((y-y.mean())*HANN)[1:len(HZ)+1])*(2/HANN.sum())
+
+class Spectrum:
+    def __init__(self,ax):
+        self.ax=ax
+        ax.set(xlim=(0,600),ylim=(0,1),xticks=np.arange(0,601,50),ylabel='幅值 (°)')
+        ax.set_title('B 误差频谱   ·   频率 (Hz)   /   5 秒 · 0.2 Hz',loc='left',fontsize=10,color='#17384b')
+        self.info=ax.set_title('等待连续 50 圈',loc='right',fontsize=9,color='#a84c16')
+        self.reference,=ax.plot([],[],color='#7292aa',lw=1.6,label='校准前')
+        self.line,=ax.plot([],[],color=COLORS[1],lw=1.45,label='当前')
+        ax.legend(loc='upper right',ncol=2,frameon=False,fontsize=9,borderaxespad=.25)
+        self.dots,=ax.plot([],[],'o',color=COLORS[1],ms=4)
+
+    def update(self,amps,baseline=None):
+        self.reference.set_data(*((HZ,baseline) if baseline is not None else ([],[])))
+        peak=max(0 if baseline is None else baseline.max(),0 if amps is None else amps.max())
+        self.ax.set_ylim(0,max(.1,np.ceil(peak*11)/10))
+        if amps is None:
+            self.info.set_text('等待连续 50 圈')
+            self.line.set_data([],[])
+            self.dots.set_data([],[])
+            return
+        self.line.set_data(HZ,amps)
+        peaks=np.flatnonzero((amps>=.005)&(amps>np.r_[0,amps[:-1]])&(amps>=np.r_[amps[1:],0]))
+        top=peaks[np.argsort(-amps[peaks])[:3]]
+        self.dots.set_data(HZ[top],amps[top])
+        self.info.set_text('     '.join(f'{HZ[i]/TURN_HZ:g}阶  {HZ[i]:g} Hz  {amps[i]:.2f}°' for i in top) or '各频点 < 0.005°')
+
+
+def mark_request(ax,history):
+    item=next((it for it in history if it[1]=='校准'),None)
+    if item is None:return False
+    sec=(item[0]-history[0][0])/1e6
+    ax.axvline(sec,ls='--',color=COLORS[1],lw=1.1)
+    ax.annotate('校准请求',xy=(sec,.04),xycoords=('data','axes fraction'),
+                xytext=(-4,0),textcoords='offset points',ha='right',color='#a84c16',fontsize=8)
+    return True
+
+class Turns:
+    def __init__(self):
+        self.pending=bytearray()
+        self.n=0
+        self.drive_ma=0
+        self.origin=None
+        self.direction=None
+        self.end=None
+        self.latest=None
+        self.base=None
+        self.base_spectrum=None
+        self.history=[]
+        self.spectra=[]
+        self.rolling=RollingFFT()
+        self.dense=[]
+        self.last=None
+        self.skipped=0
+
+    def feed(self,part):
+        m=rows(part)
+        active=m[m[:,9]!=65535]
+        if not len(active):return
+        ticks=active.copy().view('<u4')[:,0]
+        if (self.last is not None and int(ticks[0])-self.last!=100) or np.any(np.diff(ticks)!=100):
+            raise ValueError('快环时间戳不连续')
+        self.last=int(ticks[-1])
+        if self.end is None:
+            post=np.flatnonzero(active[:,8]&64)
+            if len(post):self.end=self.n+int(post[0])+POST
+        stop=min(len(active),self.end-self.n) if self.end is not None else len(active)
+        first=max(0,START-self.n)
+        self.n+=len(active)
+        if stop<=first:return
+        self.pending.extend(active[first:stop].tobytes())
+        while len(self.pending)>=PERIOD*20:
+            self.turn(rows(bytes(self.pending[:PERIOD*20])))
+            del self.pending[:PERIOD*20]
+
+    def turn(self,m):
+        self.drive_ma=max(self.drive_ma,int(m[:,9].max()))
+        flags=m[:,8]
+        valid=(flags&2)!=0
+        if valid.sum()<PERIOD-10:
+            self.skipped+=1;return
+        x=np.unwrap(m[:,4].astype(float),period=65536)*36/65536
+        y=m[:,6].astype(float)*360/65536
+        if abs(x[-1]-x[0]-360*(PERIOD-1)/PERIOD)>.03:
+            self.skipped+=1;return
+        if self.origin is None:
+            self.direction=np.sign(np.diff(np.unwrap(y[valid],period=360)).sum())
+            if not self.direction:return
+            # Fixed baseline, interpolated B zero relative to the first command turn.
+            j=np.flatnonzero((np.diff(y)*self.direction < -180)&valid[1:]&valid[:-1])
+            if not len(j):return
+            k=j[0];a,b=(y[k]-360,y[k+1]) if self.direction>0 else (y[k],y[k+1]-360)
+            self.origin=x[k]-x[0]-a*(x[k+1]-x[k])/(b-a)
+        # 10 complete electrical periods per turn. Carry quantization drift between turns.
+        if not hasattr(self,'phase0'):self.phase0=x[0]
+        drift=(x[0]-self.phase0+18)%36-18
+        phase=((x[valid]-x[0]+drift-self.origin)*self.direction)%360
+        err=(y[valid]-phase+180)%360-180
         bins=phase.astype(int)
         count=np.bincount(bins,minlength=360)
-        if np.any(count==0):continue
-        result[k]=(np.bincount(bins,weights=err,minlength=360)/count,max(abs(err)))
-    return result
-def draw(pair,path):
-    fig=Figure(figsize=(10.4,5.6),dpi=100,facecolor='white')
-    axs=fig.subplots(2,1,sharex=True,sharey=True)
-    for ax,group,title in zip(axs,pair,['校准前   /   ANLC 关闭','校准后   /   已成功的主编码器启用 ANLC']):
-        if group is False:title='校准后'
-        ax.set_title(title,loc='left',fontsize=11,color='#19374a',pad=10)
-        ax.grid(color='#dde6ec',linewidth=.65)
-        for sp in ax.spines.values():sp.set_visible(False)
-        ax.set_ylabel('相对误差 (°)')
-        ax.set_xticks(range(0,361,45));ax.set_xlim(0,360)
-        if not group:ax.text(.5,.45,'等待有效数据' if group is None else ('校准未成功' if group is False else '没有可评估的完整周期'),ha='center',transform=ax.transAxes,color='#8295a4')
+        curve=np.bincount(bins,weights=err,minlength=360)/np.maximum(count,1)
+        curve[count==0]=np.nan
+        phase_name='验证' if np.all(flags&64) else '校准' if np.any(flags&32) else '基线'
+        item=(int(m.copy().view('<u4')[0,0]),phase_name,float(abs(err).max()),float(np.ptp(err)),curve)
+        self.spectra.append(order_spectrum(err,valid))
+        # A transition can occur inside one mechanical turn. Never mix stages in an FFT.
+        if np.any((flags & 96)!=(flags[0] & 96)):
+            self.rolling=RollingFFT()
+            self.dense.append(None)
         else:
-            for i,(y,peak) in group.items():ax.plot(np.arange(360)+.5,y,color=COLORS[i],lw=1.6,label=f'{"ABC"[i]}   峰值 {peak:.2f}°')
-            ax.legend(loc='lower right',bbox_to_anchor=(1,1),ncol=3,frameon=False,fontsize=8)
-    axs[1].set_xlabel('各编码器参考单圈角度 (°)')
-    fig.subplots_adjust(left=.084,right=.975,bottom=.20,top=.89,hspace=.55)
-    fig.text(.085,.028,'10 A   /   150 rpm     曲线按 1° 分箱平均，峰值取原始残差绝对值。参考为强拖指令折算，含跟转与传动误差。',fontsize=9,color='#4e6474')
-    if path:
-        fig.savefig(path/'compare.png',dpi=155)
-        heads=['angle_deg'];columns=[np.arange(360)+.5]
-        for key,group in zip(('before','after'),pair):
-            for i,(y,_) in (group or {}).items():heads.append(key+'_'+'ABC'[i]);columns.append(y)
-        np.savetxt(path/'compare.csv',np.column_stack(columns),delimiter=',',header=','.join(heads),comments='',fmt='%.6f')
-    return fig
+            self.dense.append(self.rolling.add(item[0],phase_name,err,valid))
+        self.history.append(item)
+        self.latest=item
+        if phase_name=='基线':
+            self.base=item
+            if self.dense[-1] is not None:self.base_spectrum=self.dense[-1]
+
+    def save(self,path):
+        if not self.history:return
+        import csv
+        with (path/'B-summary.csv').open('w',newline='',encoding='utf-8-sig') as out:
+            table=csv.writer(out)
+            table.writerow(['阶段','完整圈数','末段圈数','末段单圈峰值中位数_deg','末段最大值_deg','全段最大值_deg'])
+            for phase in ['基线','校准','验证']:
+                v=[row[2] for row in self.history if row[1]==phase]
+                if v:table.writerow([phase,len(v),len(v[-50:]),round(float(np.median(v[-50:])),4),round(max(v[-50:]),4),round(max(v),4)])
+        with (path/'B-spectrum.csv').open('w',newline='',encoding='utf-8-sig') as f:
+            w=csv.writer(f)
+            w.writerow(['tick_us','阶段']+[f'{i}阶_{i*TURN_HZ:.0f}Hz_deg' for i in ORDERS])
+            for item,amps in zip(self.history,self.spectra):
+                w.writerow([item[0],item[1],*np.round(amps,6)])
+        with (path/'B-spectrum-0.2Hz.csv').open('w',newline='',encoding='utf-8-sig') as f:
+            w=csv.writer(f)
+            w.writerow(['window_end_us','阶段']+[f'{i:g}Hz_deg' for i in HZ])
+            for item,amps in zip(self.history,self.dense):
+                if amps is not None:
+                    f.write(f'{item[0]+PERIOD*100},{item[1]},'+(','.join(['%.6f']*len(amps)) % tuple(amps))+'\n')
+        with (path/'B-turns.csv').open('w',newline='',encoding='utf-8-sig') as f:
+            w=csv.writer(f)
+            w.writerow(['tick_us','阶段','峰值_deg','峰峰值_deg']+[f'{i}°' for i in range(360)])
+            for t,p,a,b,y in self.history:w.writerow([t,p,a,b,*np.round(y,4)])
+        from matplotlib.figure import Figure
+        from matplotlib import rcParams
+        rcParams['font.family']='Microsoft YaHei'
+        fig=Figure(figsize=(11,8),layout='constrained')
+        a,mid,b=fig.subplots(3)
+        Spectrum(mid).update(self.dense[-1],self.base_spectrum)
+        for item,c in [(self.base,'#647f90'),(self.latest,COLORS[1])]:
+            if item is not None:
+                a.plot(np.arange(360)+.5,item[-1],color=c,label=f'{item[1]}   {item[2]:.2f}°')
+        a.set(xlim=(0,360),ylabel='B 相对误差 (°)',xlabel='参考机械角 (°)',title=f'B / U1    {self.drive_ma/1000:g} A    600 rpm    相对强拖指令')
+        a.legend()
+        b.plot([(it[0]-self.history[0][0])/1e6 for it in self.history],[it[2] for it in self.history],color=COLORS[1])
+        mark_request(b,self.history)
+        b.set(xlabel='匀速段时间 (s)',ylabel='单圈最大绝对误差 (°)')
+        for ax in [a,mid,b]:ax.grid(alpha=.2)
+        fig.savefig(path/'compare.png',dpi=140)

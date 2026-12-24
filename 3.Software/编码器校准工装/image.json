@@ -1,12 +1,22 @@
 {
-  "id_a": 10,
-  "rpm": 150,
+  "id_a": 20,
+  "rpm": 600,
+  "hz": 10000,
+  "initial_b_ctrl": 8,
+  "manual_b_mtp": 1,
+  "mask": 2,
+  "ctrl": 24,
+  "voltage": [
+    20,
+    70
+  ],
+  "words": 38,
   "gain": [
-    "0xA7",
+    "0xB4",
     "0xB4",
     "0x00"
   ],
-  "rtt": 536889196,
+  "rtt": 536889204,
   "boot_size": 1911,
-  "sha256": "e06210284dea9c32290cbe73fa70d54e5e60fe83af93cd2dfd6c761cd2a403e4"
+  "sha256": "9299202bc98a3ec7da272a25631dba5fe8328537ea8311f5d88b7c9d1bcc63f1"
 }

@@ -15,7 +15,7 @@ static void init_xy(void){
    continue;
   }
   if((v&~8u)||(s&48)||p!=(i==2?8:6)||gd_sweep_active()||(TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN)){if(i<2)cal[i][0]=14;continue;}
-  uint8_t regs[]={0x16,0x11,0x12,0x0d}, vals[]={0,i==0?0xA7u:i==1?0xB4u:0u,(m&248u)|1,i==2?0x66:0x88};
+  uint8_t regs[]={0x16,0x11,0x12,0x0d}, vals[]={i==1?8u:0u,i==0?0xB4u:i==1?0xB4u:0u,(m&248u)|1,i==2?0x66:0x88};
   uint32_t rx;
   bool ok=kth_transfer(i,0x20240101u,&rx);
   for(unsigned k=0;k<4 && ok;k++)ok=kth_transfer(i,0x33000000u|((unsigned)regs[k]<<16)|((unsigned)vals[k]<<8),&rx);
@@ -29,25 +29,51 @@ static void init_xy(void){
   v=vals[0];g=vals[1];m=vals[2];
   cal[i][10]=0;cal[i][1]=8;cal[i][2]=s;cal[i][3]=g;cal[i][12]=p;
   cal[i][5]=v;cal[i][7]=s;
-  cal[i][0]=(v==0 && !(s&48) && p==6)?3:14;
+  cal[i][0]=(v==(i==1?8u:0u) && !(s&48) && p==6)?3:14;
  }
 }
 static void next_xy(unsigned i){
- if(i>=2)return;
+ if(i!=1)return;
  volatile uint32_t *l=cal[i];
  unsigned st=l[0],cmd=0;
 
  bool run=gd_sweep_active() && !cancel_xy;
  if(st==3 && (request_xy&(1u<<i)) && run && !l[4])st=4;
+ // Only B may write. Separate unlock, 0x08 and 0x18 with angle slots.
  if(st>=4 && st<=7 && !run){
   l[13]=14;
   st=st==4?14:st==5?10:8;
  }
+ // A register transfer occupies one B angle slot. Never schedule two in succession.
+ if(cmd_xy[i][0] && st>=4 && st<=11 && st!=7){
+    l[0]=st;cmd_xy[i][0]=cmd_xy[i][1]=0;return;
+ }
  switch(st){
  case 4:cmd=0x20240101;break;
- case 5:cmd=0x33160000u|(16u<<8);break;
+ case 5:
+  if(!l[1])cmd=0x33160800;
+  else if(l[1]==1)l[1]=2;
+  else cmd=0x33161800;
+  break;
  case 6:case 10:cmd=0x20241231;break;
- case 7:if(++count_xy[i]>=100){count_xy[i]=0;cmd=0x11720000;}else if(count_xy[i]==50)cmd=0x11160000;break;
+ case 7:{
+   // Control read immediately after trigger. First status at 4 s, then at 1 Hz.
+   unsigned t=++count_xy[i];
+   if(l[14]){
+     // Recheck the terminal status twice during the 400 ms settling interval.
+     unsigned dt=t-l[15];
+     if(dt==1000u || dt==2000u)cmd=0x11720000;
+     else if(dt>=4000u){
+       l[13]=l[14]>=3?12:14;
+       if(l[13]!=12)cancel_xy=1;
+       st=8;
+     }
+   // Finish before the independent motion deadline (unlock and trigger take several ticks).
+   }else if(t>=1799900u){l[13]=15;st=8;cancel_xy=1;}
+   else if(t==2 || (t>=39990u && t%10000u==9990u))cmd=0x11160000;
+   else if(t>=40000u && t%10000u==0)cmd=0x11720000;
+   break;
+ }
  case 8:cmd=0x20240101;break;
  case 9:cmd=0x33160000u|((l[13]==12?8u:0u)<<8);break;
  case 11:cmd=0x11160000;break;
@@ -73,34 +99,35 @@ static void ack_xy(unsigned i,bool ok,uint32_t frame){
   if(cmd_xy[i][0]==0x1116){
    if(ok && !(frame>>16) && kth_angle(frame,&v)==KTH_OK){
     l[5]=v;live_regs[i][1]=v;live_regs[i][0]++;
-    if(st==7)return;
+    if(st==7){if(v!=24){l[13]=14;l[0]=8;cancel_xy=1;}return;}
    }else{live_regs[i][2]++;if(st==7){l[9]++;l[13]=14;l[0]=8;cancel_xy=1;return;}}
   }
  }
  if(!ok){l[9]++;l[13]=14;cancel_xy=1;}
  switch(st){
- case 4:l[0]=ok?5:10;break;
- case 5:if(!ok || (frame&255)!=16u){l[13]=14;cancel_xy=1;}l[4]++;l[5]=frame&255;l[0]=6;break;
+ case 4:l[1]=0;l[0]=ok?5:10;break;
+ case 5:
+  if(!l[1]){
+    if(!ok || (frame&255)!=8u){l[13]=14;cancel_xy=1;l[0]=10;}
+    else {l[1]=1;l[5]=8;}
+    break;
+  }
+  if(!ok || (frame&255)!=24u){l[13]=14;cancel_xy=1;}
+  l[4]++;l[5]=frame&255;l[0]=6;break;
  case 6:l[0]=7;break;
  case 7:
   l[6]++;
   if(ok && !(frame>>16) && kth_angle(frame,&v)==KTH_OK){
    unsigned a=(v>>4)&3;
    l[7]=v;
-   // Require valid paired control/status reads. Never write through ambiguous replies.
-   // REG_CAL alone and STATUS=running can both read 0x10.
-   if(l[5]!=16 || (v&0xc0u)){
-    l[14]=0;l[15]=0;
-    if(++l[10]>25 || l[6]>=17998){l[13]=14;l[0]=14;cancel_xy=1;}
-    break;
-   }
-   l[10]=0;l[8]|=1u<<a;
-   l[14]=(a==3)?l[14]+1:0;
-   l[15]=(a==0)?l[15]+1:0;
-   if(a==3 && (l[8]&2u)){if(l[14]>=3 && l[5]==16){l[13]=12;l[0]=8;}}
-   else if(a==2 || a==3 || (a==0 && l[6]>100 && l[15]>=20)){l[13]=13;l[0]=8;cancel_xy=1;}
-  }else{if(ok)l[9]++;l[13]=14;l[0]=8;cancel_xy=1;}
-  if(l[0]==7 && l[6]>=17998){l[13]=15;l[0]=8;cancel_xy=1;}
+   if(l[5]!=24 || (v&0xc0u) || a==0){l[13]=14;l[0]=8;cancel_xy=1;break;}
+   l[8]|=1u<<a;
+   if(a==2){l[13]=13;l[0]=8;cancel_xy=1;}
+   if(a==3){
+     if(!(l[8]&2u)){l[13]=14;l[0]=8;cancel_xy=1;}
+     else if(!l[14]++)l[15]=count_xy[i];
+   }else if(l[14]){l[13]=14;l[0]=8;cancel_xy=1;}
+  }else{l[9]++;l[13]=14;l[0]=8;cancel_xy=1;}
   break;
  case 8:l[0]=9;break;
  case 9:l[10]=frame;l[0]=10;break;
@@ -112,3 +139,4 @@ static void ack_xy(unsigned i,bool ok,uint32_t frame){
   break;
  }
 }
+

@@ -1,6 +1,7 @@
 from tkinter import Canvas
 from collections import deque
 from math import log
+import numpy as np
 from curves import COLORS
 
 def ntc(raw,beta):
@@ -13,14 +14,24 @@ class Live(Canvas):
         self.reset()
         self.bind('<Configure>',lambda e:self.paint())
     def reset(self):
-        self.angle=deque(maxlen=600)
+        self.angle=[];self.samples=np.empty((0,4))
         self.temps=deque(maxlen=650)
         self.paint()
     def update_data(self,ts,m,d,part):
         self.temps.append((ts,ntc(m,3950),ntc(d,3900)))
-        from struct import iter_unpack
-        for t,a,b,c,flags in iter_unpack('<I6x4H2x',part):
-            self.angle.append((t/1e6,*(v*360/65536 if flags&(1<<k) else None for k,v in enumerate((a,b,c)))))
+        m=np.frombuffer(part,'<u2').reshape(-1,10)
+        if len(m):
+            vals=m[:,5:8].astype(float)*360/65536
+            vals[(m[:,8,None]&[1,2,4])==0]=np.nan
+            t=np.frombuffer(part,'<u4')[::5]/1e6
+            self.samples=np.concatenate([self.samples,np.column_stack((t,vals))])[-30000:]
+            # Render first/last and each lane's extrema per pixel, retaining gaps.
+            n=len(self.samples)
+            stride=max(1,n//max(300,self.winfo_width()//2))
+            v=self.samples[:n//stride*stride,1:].reshape(-1,stride,3)
+            left=np.arange(len(v))[:,None]*stride
+            indices=np.unique(np.concatenate([left,left+stride-1,left+v.argmin(1),left+v.argmax(1)],axis=1))
+            self.angle=[[None if a!=a else a for a in row] for row in self.samples[np.union1d(indices,[n-1])].tolist()]
         self.paint()
     def paint(self):
         self.delete('all')
@@ -30,7 +41,7 @@ class Live(Canvas):
             self.create_text(x,y,text=s,anchor=anchor,font=('Microsoft YaHei',9),fill=c)
         for j,(data,names,colors,unit,span) in enumerate(((self.angle,'ABC',COLORS,'°',3),(self.temps,['电机','驱动板'],['#c25032','#246aaa'],'℃',60))):
             x0=j*w+47;x1=(j+1)*w-20;y0=49;y1=h-27
-            label(j*w+14,20,['单圈角度','温度'][j])
+            label(j*w+14,20,['角度 10 kHz','温度'][j])
             for i,name in enumerate(names):
                 val=data[-1][i+1] if data else None
                 label(j*w+100+i*(w-108)/len(names),20,name+' '+('--' if val is None else f'{val:.1f}{unit}'),colors[i])
