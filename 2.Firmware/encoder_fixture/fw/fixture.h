@@ -33,6 +33,12 @@ static void fixture_poll(void) {
     const bool bus_ok=bus_v>axis_protection_cfg.vbus_low_v && bus_v<axis_protection_cfg.vbus_high_v;
     bool healthy=stage==3 && !err && !gate && !ov && !dma
        && bus_ok && m>462 && m<2700 && d>473 && d<2700;
+    // An idle NTC fault allows telemetry only until reset. Never claim idle readiness.
+    static bool monitor_only;
+    if (!state && !selected && stage==3 && err==(1u<<11) && !axis_ops.read_pwm_state()) {
+        monitor_only=true;
+        locked=1;
+    }
     const unsigned drops=drag_drops;
     if ((state==2 || state==3) && (!healthy || base!=drops)) {
         if(!diag10[0]){
@@ -50,7 +56,7 @@ static void fixture_poll(void) {
             stopped_after_failure=1;
             marked=xTaskGetTickCount();
         }
-        if(op==0xB7 && !manual){
+        if(op==0xB7 && !manual && !monitor_only){
             manual=4;
             if(stopped_after_failure && locked && selected==2 && state==6 && healthy &&
                !diag10[0] && !fixture_reason && sys_idle_confirmed() && !axis_ops.read_pwm_state() &&
@@ -76,6 +82,6 @@ static void fixture_poll(void) {
         v,m,d,drag_drops,err,gd_stage,sys_idle_confirmed(),(gd_diag[17]&0xffffffu)|(fixture_reason<<24),gd_gate_failure,
         live_regs[1][40]|(manual<<16),live_regs[1][43],live_regs[1][45],live_regs[1][47],live_regs[1][49],
         live_regs[1][51],live_regs[1][53],live_regs[1][55],live_regs[1][57],
-        diag10[0],diag10[1],diag10[2],diag10[3],diag10[4],diag10[5],diag10[6],diag10[7],peak};
+        diag10[0] | (monitor_only ? 0x80000000u : 0u),diag10[1],diag10[2],diag10[3],diag10[4],diag10[5],diag10[6],diag10[7],peak};
     SEGGER_RTT_WriteSkipNoLock(0,packet,sizeof packet);
 }

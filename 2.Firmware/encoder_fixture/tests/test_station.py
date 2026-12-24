@@ -35,6 +35,31 @@ class Fake:
     def target(self,j,uid):S.check(uid==self.uid,'UID')
     images=staticmethod(P.images)
 class Bench(unittest.TestCase):
+    def test_ntc_monitor_only(self):
+        s=[0]*38
+        s[1],s[11],s[12],s[13],s[15],s[16],s[29]=9000,1302,4095,2025,2048,3,1<<31
+        data=np.zeros((4000,10),dtype='<u2')
+        data.view('<u4')[:,0]=np.arange(5001,9001)*100
+        data[:,9]=65535
+        self.assertIsNotNone(S.settled(data.tobytes(),s))
+        self.assertFalse(S.eligible(s))
+        self.assertIn("禁止校准",S.ready_reason(s))
+        for idx,value in [(29,0),(2,3),(3,1),(15,2049),(16,1),(19,1),(11,1)]:
+            bad=s.copy()
+            bad[idx]=value
+            self.assertIsNone(S.settled(data.tobytes(),bad))
+        s[15],s[17]=0,1
+        self.assertIn("禁止校准",S.ready_reason(s))
+
+    def test_idle_failure(self):
+        s=[0]*38
+        self.assertEqual(S.idle_failure(s),"未收到连续失能数据")
+        s[12],s[13],s[15]=4087,2025,2048
+        self.assertIn("电机NTC 异常",S.idle_failure(s))
+        self.assertIn("0x0800",S.idle_failure(s))
+        s[12],s[13]=2025,4095
+        self.assertIn("驱动板NTC 异常",S.idle_failure(s))
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

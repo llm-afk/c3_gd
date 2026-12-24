@@ -262,11 +262,15 @@ def detect(data,mask):
 def bus_ok(raw):
     return 20 < raw*(3.3*31/4095) < 70
 
+def monitor_only(s):
+    return (s[29]==0x80000000 and s[2]==s[3]==s[19]==0 and s[16]==3
+            and s[15] in (0,1<<11) and bus_ok(s[11]))
+
 def settled(data,status):
     # Both gd_diag[0] and the RTT timestamps derive from latest.sequence.
     # Wait for a contiguous 400 ms window, allowing skew between RTT channels.
     n=len(data)//20
-    if n<4000 or status[1]<8000 or not status[17] or status[3]:return None
+    if n<4000 or status[1]<8000 or (not status[17] and not monitor_only(status)) or status[3]:return None
     tail=bytes(data[(n-4000)*20:n*20])
     ticks=np.frombuffer(tail,dtype='<u4')[::5]
     if (ticks[0]<400000 or abs(int(ticks[-1])-100*status[1])>50000
@@ -302,7 +306,21 @@ def rates(data,mask,stationary=None):
         result.append(f'{label}  错帧 {100*(n-ok)/max(1,n):.2f}%  CRC {100*crc/n:.2f}%' if ok else '离线  错帧 100%  CRC —')
     return result
 
+def idle_failure(s):
+    if s[15] & (1 << 11):
+        channels=[]
+        for name,raw in (("电机",s[12]),("驱动板",s[13])):
+            if raw>=4080 or raw<=15:
+                channels.append(name)
+        label="、".join(channels)
+        return (f"失能自检未通过 · {label}NTC 异常（故障 0x{s[15]:04X}）"
+                f" · 电机 ADC {s[12]}，驱动板 ADC {s[13]}。请断电检查温度传感器接线。")
+    if s[15] or s[19]:
+        return f"失能自检未通过 · 故障 0x{s[15]:04X} · 门控 {s[19]}"
+    return "未收到连续失能数据"
+
 def ready_reason(s):
+    if s[29]&0x80000000:return 'NTC 异常 · 仅检测三路，禁止校准'
     if s[2] or s[3] or not s[17]:return '等待失能'
     if s[15] or s[16]!=3 or s[19]:return '驱动器自检未通过'
     if not bus_ok(s[11]):return '母线超出启动范围'
@@ -394,7 +412,10 @@ def stream(j,path,say,stop,calibrate,show):
                     if gate:
                         gate.valid=0;show('ready',0)
                     check(ready_at is None or not gate or not gate.request,'启动前数据中断')
-                    check(now-start<8 if ready_at is None else now-last_good<1,'未收到连续失能数据')
+                    if (now-start>=8 if ready_at is None else now-last_good>=1):
+                        reason=idle_failure(s)
+                        say(reason)
+                        raise RuntimeError(reason)
                 else:
                     last_good=now
                     if stable_since is None:stable_since=now
@@ -418,9 +439,14 @@ def stream(j,path,say,stop,calibrate,show):
                         if stable:
                             ready_at=now
                             say('失能监测 · 最近 1 秒 · '+' / '.join(labels))
+                            if monitor_only(s):
+                                say(idle_failure(s) if s[15] else ready_reason(s))
                             if not calibrate:return
                             check(gate is not None,'必须手动确认 B 校准')
-                            say('失能监测中 · B 静止合格后可开始 · 120 秒未操作将恢复原程序')
+                            if monitor_only(s):
+                                say('仅检测三路 · 已锁定校准 · 120 秒后恢复原程序')
+                            else:
+                                say('失能监测中 · B 静止合格后可开始 · 120 秒未操作将恢复原程序')
                     if gate and gate.request:
                         check(ready_at is not None and gate.request==valid==2,'B 未就绪或状态变化')
                         check(s[2]==s[3]==s[15]==s[19]==0 and s[16:18]==(3,1) and bus_ok(s[11]) and 816<s[12]<2700 and 827<s[13]<2700,'自检、母线或温度不合格')
