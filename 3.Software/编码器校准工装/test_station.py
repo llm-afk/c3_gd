@@ -63,6 +63,20 @@ class Bench(unittest.TestCase):
             for post in (False,True):
                 self.assertEqual(set(curves(data,mask,post)),{i for i in range(3) if mask&(1<<i)})
         with self.assertRaisesRegex(RuntimeError,'缺帧'):curves(data[:100000]+data[100020:],7,False)
+    def test_startup(self):
+        data=np.tile(S.rows(simulation())[0],(827,1))
+        data[:,9]=65535
+        data.view('<u4')[:,0]=np.arange(1,828)*1000
+        data[:12,5:7]=1000
+        data=np.delete(data,np.s_[329:389],axis=0)
+        st=[0]*20;st[1]=8191;st[17]=1
+        self.assertEqual(S.detect(data.tobytes(),7)[0],4)
+        self.assertEqual(S.detect(S.settled(data.tobytes(),st),7)[0],7)
+        data[-5,6]+=2000
+        self.assertEqual(S.detect(S.settled(data.tobytes(),st),7)[0],5)
+        self.assertIsNone(S.settled(np.delete(data,-20,axis=0).tobytes(),st))
+        st[17]=0
+        self.assertIsNone(S.settled(data.tobytes(),st))
     def test_stream(self):
         for mask in (7,6,5,3,4):
             folder=self.path/str(mask)
@@ -70,6 +84,7 @@ class Bench(unittest.TestCase):
             sim=simulation(mask)
             idle=np.tile(S.rows(sim)[0],(1500,1))
             idle[:,9]=65535
+            idle.view("<u4")[:,0]=np.arange(1,1501)*1000
             trace=idle.tobytes()+sim
             sent=[];events=[]
             class Clock:

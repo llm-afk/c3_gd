@@ -44,9 +44,11 @@ def restore(p,j,path,say):
     say('128 KiB 已恢复并复核，复位暂停，按现场规程重新上电')
 def cycle(p,j,path,say,stop,calibrate,show):
     meta=json.loads((HERE/'image.json').read_text())
-    pair=p.images(HERE/'boot.bin',HERE/'fixture.bin')
-    for key,item in zip(['boot.bin','fixture.bin'],pair):
-        check(SHA(item[2])==meta[key],'工装镜像和清单不符')
+    payload=(HERE/'fixture.bin').read_bytes()
+    check(SHA(payload)==meta['sha256'],'工装镜像和清单不符')
+    n=meta['boot_size']
+    check(49<=n<=7168 and payload[n:8192]==b'\xff'*(8192-n),'Boot 填充区异常')
+    pair=p.images(payload[:n],payload[8192:])
     uid=p.identity(j)
     for pending in path.parent.glob('*/restore.required'):
         if pending.read_text().strip()==uid and not (pending.parent/'restored.ok').exists():
@@ -110,9 +112,21 @@ def detect(data,mask):
         if state=='正常':good|=1<<k
         result.append(f'{state}  有效 {valid.mean():.1%}')
     return good,result
+def settled(data,status):
+    # Both gd_diag[0] and the RTT timestamps derive from latest.sequence.
+    # Wait for a contiguous 400 ms window, allowing skew between RTT channels.
+    n=len(data)//20
+    if n<400 or status[1]<8000 or not status[17] or status[3]:return None
+    tail=bytes(data[(n-400)*20:n*20])
+    ticks=np.frombuffer(tail,dtype='<u4')[::5]
+    if (ticks[0]<400000 or abs(int(ticks[-1])-100*status[1])>50000
+        or np.any(np.diff(ticks)!=1000) or np.any(rows(tail)[:,9]!=65535)):
+        return None
+    return tail
+
 def stream(j,path,say,stop,calibrate,show):
     start=last=time.monotonic()
-    ping=0;armed=None;first=None;pre=False;prev=None
+    ping=0;armed=None;pre=False;prev=None
     rx=bytearray();buf=bytearray();s=None
     with (path/'raw.bin').open('xb') as raw,(path/'status.bin').open('xb') as statuses:
         while True:
@@ -135,9 +149,14 @@ def stream(j,path,say,stop,calibrate,show):
                     if prev!=s[1]//5000:
                         prev=s[1]//5000
                         say(f'{now-armed:.1f} s   A 0x72={s[7]:02X} 0x16={s[9]:02X}   B 0x72={s[8]:02X} 0x16={s[10]:02X}')
-                elif first is None:first=s[1]
-            if s and not armed and s[1]-first>=8000 and len(buf)>=10000:
-                good,labels=detect(bytes(buf[:len(buf)//20*20]),s[4])
+            if s and not armed:
+                check(now-start<6,'未收到稳定连续的失能数据，请核对采样与 RTT')
+                tail=settled(buf,s)
+                if tail is None:
+                    time.sleep(.002)
+                    continue
+                good,labels=detect(tail,s[4])
+                say('失能连续 400 ms · '+' / '.join(labels))
                 show('channels',labels)
                 if not calibrate:return
                 mask=good&3

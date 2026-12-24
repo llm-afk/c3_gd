@@ -2,7 +2,8 @@
 from pathlib import Path
 import subprocess,shutil,tempfile,sys,json,hashlib,zipfile
 here=Path(__file__).resolve().parent
-src=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else here.parent/'2.Firmware'
+src=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else here.parent
+out=here.parents[1]/'3.Software/编码器校准工装'
 def change(file,*pairs):
  t=file.read_text(encoding='utf-8-sig')
  for a,b in pairs:
@@ -29,7 +30,9 @@ with tempfile.TemporaryDirectory() as temp:
  for name,target,args in [('c3_boot','gd',[]),('c3_app','gd_drag_abc',['ID_DRAG=1','DRAG_ABC=1'])]:
   subprocess.run(['mingw32-make','-s','-j6','-f','../gd/gd.mk','PYTHON='+sys.executable,*args],cwd=root/name,check=True)
   file=root/name/'build'/target/('gd_boot.bin' if not args else target+'.bin')
-  shutil.copyfile(file,here/('fixture.bin' if args else 'boot.bin'))
+  if not args:boot=file.read_bytes()
+  else:image=boot.ljust(8192,b'\xff')+file.read_bytes()
  syms=subprocess.check_output(['arm-none-eabi-nm',file.with_suffix('.elf')],text=True)
  addr=next(int(s.split()[0],16) for s in syms.splitlines() if s.endswith(' _SEGGER_RTT'))
- (here/'image.json').write_text(json.dumps(dict(rtt=addr,**{f:hashlib.sha256((here/f).read_bytes()).hexdigest() for f in ['boot.bin','fixture.bin']}),indent=2))
+ (out/'fixture.bin').write_bytes(image)
+ (out/'image.json').write_text(json.dumps(dict(rtt=addr,boot_size=len(boot),sha256=hashlib.sha256(image).hexdigest()),indent=2))

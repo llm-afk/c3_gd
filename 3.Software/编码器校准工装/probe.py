@@ -48,7 +48,7 @@ def check(j):
 def images(boot,app):
     out = []
     for path, name, base, length in [(boot,'Boot',BOOT,REQUEST-BOOT),(app,'App',APP,STAGE-APP)]:
-        data = Path(path).read_bytes()
+        data = bytes(path)
         if not 49 <= len(data) <= length:
             raise ValueError(name+' 文件长度超出分区')
         stack,pc = struct.unpack_from('<II',data)
