@@ -16,16 +16,15 @@
 
 ## 上位机 MCP
 
-新增 `read_parameter` 和 `pdo_samples`，显式选择 hardware 或 simulation。前者主动发 SDO 读帧，后者仅读取本机 PDO 环形历史。详见[验收工具](../验收/README.md)。
+新增 `read_parameter` 和 `pdo_samples`，模式固定为 hardware。前者主动发 SDO 读帧，后者仅读取本机 PDO 环形历史。详见[验收工具](验收/README.md)。
 
 可选依赖为 mcp 2.0.0，与上位机共用 Python 3.12。客户端用 stdio 启动 `python -B app/mcp_server.py`（工作目录为本文件所在目录）。MCP 通过上位机统一访问 CANable 和台架设备，不另开 CANable 或 SSH 控制链路。J-Link 烧录、调试和内部变量观测可以独立进行，涉及复位、停核或刷写时须先结束运行测试并确认失能。通过本机当前用户的命名管道读取已打开的上位机进程。未打开时列表为空。
 
 - `list_sessions()` 返回候选进程号。每个主窗口有独立 pid，拖出的面板共用原会话。
 - `session_snapshot(pid)` 返回 schema 1。先核对 mode、online 和 node，再使用 feedback。反馈超过 200 ms、切换中、离线或升级中均返回 null。时间使用笔记本单调时钟，不能直接与工控机时钟相减。J-Link 仅预览，motor_test 为 reserved。
-- `bench_snapshot(pid)` 返回同一个上位机进程读到的台架快照，`session_snapshot` 也带有该快照。仿真端随控制 PDO 最多每 50 ms 附带一组虚拟台架数据，300 ms 后失效，按 sim_ms 对齐，模拟力矩用 torque_nm。仿真不读取现场通道。
+- `bench_snapshot(pid)` 返回当前台架快照，`session_snapshot` 也带有该快照。
 - 现场模式只读桌面「电机测试平台」已运行的监控会话。更新后需重开两个软件，平台会执行原有启动自检和配置同步。MCP 不自动启动平台。无有效监控会话时数据为 null。CH1 对应 50 N·m，CH2 对应 500 N·m，连续两次选路一致后等待新 WH6300 包。meter.torque_raw 未标定。encoder.angle 为度，encoder.rpm 为输出轴转速，drive.speed_rpm 是变频器回读。supply 为共用电源。
 - 现场快照约 10 Hz，供观察使用。保留每路 ipc_ns 和 laptop_ns。前者为工控机软件时间，后者为本机接收时间；同一快照的各路不保证同步。数据超过 500 ms、通道超过 1.5 s 或心跳超过 3 s 即停止使用相应数据。高频分析用原始台架记录。
-- 离线检查用 `python -B tests/check_mcp.py`。该检查只读快照。后续测试项目由上位机统一调度采集、控制和停止，MCP 只提交任务和取回结果，避免依赖对话回合执行实时控制。
 
 ## 项目结构
 
@@ -66,7 +65,7 @@ HSS 和 RTT 各自保留本次窗口内的选择与视图。参数列表和波�
 3. 点击「停止读取」、离开该页或失能会停止发送后续项。断开或更换会话会清除设备值、输入草稿和未完成请求。失能优先，不重放参数操作。
 4. 第一次点击数值框会选中原值，直接输入新值。白色表示输入值，青色显示实际回读值。只在点击「写入」后发送一次写请求。上位机检查数值能否按指定类型编码，驱动器判断权限、范围和状态。上位机不自动回读或重试。需要核实时手动读取，成功的回读会覆盖文本框。超时或拒绝时保留原文本并标红。
 5. 配套新版固件在失能时自动保存每项配置，FlashDB 校验后才返回成功。失败时 RAM 可能已变更，重新写同值可再次请求保存。旧固件的应答不能证明持久化。节点号重启后切换。更改极对数、减速比或齿数后需要重新校准，修改 MIT 方向无需重新校准。
-6. 控制命令和算法产生的 RAM 结果不自动保存。0x2104 仍支持通过协议手动保存整套配置，参数页不显示该项。仿真窗口使用模拟存储，跨进程持久化由 FlashDB 独立回归验证。
+6. 控制命令和算法产生的 RAM 结果不自动保存。0x2104 仍支持通过协议手动保存整套配置，参数页不显示该项。
 
 维护索引时同步修改固件对象字典与上位机 `app/communication/sdo.py` 的 `ENTRIES`。运行 `python -m tests.test_firmware` 对照编译后的固件对象表校验可读项顺序、宽度和可写权限。名称、单位与语义按固件字段核对。
 
@@ -109,14 +108,6 @@ PDO5 目标保持 16 字节，C3 反馈固定 20 字节。波形使用共享时�
 ## 离线回归
 
 在本目录运行 `python -m unittest discover -v -s tests` 检查适配器身份、目标替换、跨环回绕、错误位、暂停一致性、面板切换、SDO 编解码和模拟总线读写。使用 `python -m tests.test_console` 和 `python -m tests.test_stall` 检查界面与通信阻塞。`python -m tests.test_firmware` 需要本地 GCC 和同一仓库下的 C3 App，使用主机模型核对固件对象字典的索引、长度和参数权限，并联测 Python 与实际 C 编解码路径。上述回归不访问硬件，模型中的存储桩无法证明真实 Flash 已落盘。
-
-### 仿真控制
-
-只有仿真窗口提供当前用户专用的控制管道。每次指定 pid 和 node。实机窗口仍只读。
-- `sim_read_parameter` 和 `sim_write_parameter` 走参数面板，Index 用整数，写入值传字符串。写后单独读回。
-- `sim_motor_action` 支持 calibrate、identify、zero、enable、disable 和 clear。受理后查 0x2102、0x2103、0x2101 或 bench.pwm_enabled 确认结果。
-- `sim_mit` 一次发布 position_rad、speed_rad_s、torque_nm、kp、kd，后续周期发送由上位机负责。断开 MCP 不会取消目标，结束时主动停车并失能。
-- `sim_bench` 传 load_nm 和 volts，通过同一虚拟总线设置被动负载和母线。超时先核对快照，避免重复触发动作。
 
 ## 校准和辨识过程
 

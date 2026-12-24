@@ -97,7 +97,7 @@ class TaskWindow(W.QDialog):
         self.pages = 0
         self.result = None
         self.stages = []
-        self.setWindowTitle(f"{NAMES[code]}  ·  ID {self.node}" + ("  /  仿真" if parent.simulation else ""))
+        self.setWindowTitle(f"{NAMES[code]}  ·  ID {self.node}")
         self.finished.connect(self.done_dialog)
         self.setMinimumWidth(515)
         self.resize(740,660 if self.kind==1 else 400)

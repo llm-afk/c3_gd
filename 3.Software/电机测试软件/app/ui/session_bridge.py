@@ -18,7 +18,7 @@ def snapshot(w):
                         motor_c=motor if motor > -3276.8 else None,
                         driver_c=driver if driver > -3276.8 else None,
                         fault_mask=int(mask) if mask >= 0 else None)
-    return dict(schema=1, pid=os.getpid(), mode="simulation" if w.simulation else "hardware",
+    return dict(schema=1, pid=os.getpid(), mode="hardware",
                 observed_ns=now, feedback_ns=int(w.last*1e9) if feedback else None, online=w.online, switching=w.switching,
                 node=w.parameters.node if w.online and not w.switching else None,
                 detected_ids=[w.choice.itemData(i) for i in range(1,w.choice.count())],
@@ -30,14 +30,14 @@ def snapshot(w):
                 jlink=dict(source="preview", **{("hss" if page.hss else "rtt"):page.demo for page in w.waves}),
                 task_trace=w.task_window.summary() if getattr(w,"task_window",None) else None,
                 motor_test="reserved", link_error=w.link_error,
-                bench=bench_snapshot(w.simulation,w.bench_sample if live else None,now=now))
+                bench=bench_snapshot(now=now))
 
 
 class SessionBridge(QLocalServer):
     def __init__(self, window):
         super().__init__(window)
         self.setSocketOptions(QLocalServer.UserAccessOption)
-        from .simulation_control import SessionRequests
+        from .session_requests import SessionRequests
         window.session_requests = SessionRequests(window)
         self.newConnection.connect(self.send_snapshot)
         if not self.listen(f"C3MotorUI-{os.getpid()}"):

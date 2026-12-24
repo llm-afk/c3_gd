@@ -1,3 +1,0 @@
--r ../电机测试软件/requirements.txt
-mcp==2.0.0
-pyelftools>=0.30

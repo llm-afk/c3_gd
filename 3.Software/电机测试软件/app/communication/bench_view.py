@@ -5,21 +5,10 @@ import zlib
 from multiprocessing.shared_memory import SharedMemory
 
 
-def bench_snapshot(simulation, sample=None, *, now=None, name="C3MotorBench_v1"):
+def bench_snapshot(*, now=None, name="C3MotorBench_v1"):
     now = time.perf_counter_ns() if now is None else now
-    empty = dict(source="simulation" if simulation else "platform", bench=None,
+    empty = dict(source="platform", bench=None,
                  meter=None, encoder=None, drive=None, supply=None, route=None)
-    if simulation:
-        if not sample or not 0 <= now-sample["laptop_ns"] < 300_000_000:
-            return empty
-        common = dict(sim_ms=sample["ms"], laptop_ns=sample["laptop_ns"])
-        return dict(empty, bench="500", pwm_enabled=sample.get("enabled"),
-                    axis_state=sample.get("state"), errors=sample.get("errors"),
-                    encoder=dict(common, angle=sample["counts"]*360/8388608,
-                                 counts=sample["counts"],rpm=sample["rpm"]),
-                    meter=dict(common,torque_nm=sample["torque_nm"]),
-                    drive=dict(common,load_nm=sample["load_nm"],friction_nm=sample["friction_nm"]),
-                    supply=dict(common,voltage=sample["volts"]))
     try:
         memory=SharedMemory(name=name)
         try:

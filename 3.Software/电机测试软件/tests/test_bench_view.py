@@ -24,7 +24,7 @@ class BenchViewTests(unittest.TestCase):
         self.send(ms,"fl",identity="WH-FREELINK-10",ready=True,channel=ch)
 
     def view(self,ms):
-        return bench_snapshot(False,now=1_000_000_000+ms*1_000_000,name=self.name)
+        return bench_snapshot(now=1_000_000_000+ms*1_000_000,name=self.name)
 
     def test_transition_and_freshness(self):
         self.route(10,2)
@@ -52,7 +52,6 @@ class BenchViewTests(unittest.TestCase):
     def test_heartbeat_and_torn_frame(self):
         self.route(100,2)
         self.route(600,2)
-        self.assertIsNone(bench_snapshot(True,None,name=self.name)["bench"])
         self.send(3500,"500",speed_rpm=9)
         self.assertIsNone(self.view(3501)["drive"])
         self.send(3700,"ssh")

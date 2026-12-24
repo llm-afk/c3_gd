@@ -6,7 +6,14 @@ from datetime import datetime, timezone
 import json
 import sys
 import time
-from report import HERE, UI, dump
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+UI = HERE.parent
+
+
+def dump(path, obj):
+    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf8")
 
 
 def check(s, pid, node, mode, bench):
@@ -15,7 +22,7 @@ def check(s, pid, node, mode, bench):
     if s["iap"]["active"] or s["periodic_pdo"]!="mit" or s["feedback"] is None:
         raise ValueError("当前没有新鲜 MIT 反馈")
     b=s["bench"]
-    if b["source"]!=("simulation" if mode=="simulation" else "platform"):
+    if b["source"]!="platform":
         raise ValueError("数据源不匹配")
     if bench and (b["bench"]!=bench or not all(b.get(k) for k in ("meter","encoder","drive","supply"))):
         raise ValueError("台架选路、仪表或电源数据不完整")
@@ -108,7 +115,7 @@ async def main():
     p=argparse.ArgumentParser()
     p.add_argument("--pid",required=True,type=int)
     p.add_argument("--node",required=True,type=int)
-    p.add_argument("--mode",required=True,choices=["simulation","hardware"])
+    p.add_argument("--mode",default="hardware",choices=["hardware"])
     p.add_argument("--seconds",type=float,default=10)
     p.add_argument("--bench",choices=["500","50"])
     p.add_argument("--config",action="store_true",help="另外发起逐项 SDO 读取")

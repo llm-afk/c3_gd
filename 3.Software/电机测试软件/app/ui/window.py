@@ -10,8 +10,6 @@ from PySide6.QtCore import Qt, QTimer, QEvent
 from pathlib import Path
 from PySide6.QtGui import QShortcut, QIcon
 from app.communication.link import Link
-from app.can_driver.offline import OfflineBus, SESSION
-from functools import partial
 from app.communication.drive_status import ENABLE, DISABLE, ZERO, CALIBRATE, IDENTIFY, CLEAR, NAMES, fault_labels
 from app.ui.navigation import PanelBar, FloatingPanel
 from app.ui.parameters import ParameterPanel
@@ -126,20 +124,17 @@ def probe_usb(result):
 
 
 class Window(W.QWidget):
-    def __init__(self, auto=True, *, simulation=False):
+    def __init__(self, auto=True):
         super().__init__()
         self.setWindowTitle("电机测试软件")
         self.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "assets" / "motor.ico")))
         self.resize(1090, 690)
         self.setMinimumSize(500, 340)
         self.setStyleSheet(STYLE)
-        self.simulation = simulation
         self.task_window = None
         self.trace_mode = 0
         self.session_requests = None
-        self.bench_sample = None
-        self.link_factory = partial(Link, factory=OfflineBus) if simulation else Link
-        if simulation: self.setWindowTitle("电机测试软件    /    离线仿真")
+        self.link_factory = Link
         self.worker = None
         self.serial = None
         self.last_connection = None
@@ -422,8 +417,6 @@ class Window(W.QWidget):
             msg, color = '已连接', '#5edebc'
         else:
             msg, color = '等待 PDO', '#8193a8'
-        if self.simulation:
-            msg = '离线仿真 · ' + ('等待模拟器' if self.retry_usb else msg)
         self.bar.set_status(msg, color)
         notice = self.link_error or ("PDO 反馈中断" if stale and not self.iap.active and not self.trace_mode else "")
         if notice != self.notice.text():
@@ -432,11 +425,6 @@ class Window(W.QWidget):
 
     def reconnect_usb(self):
         if self.worker or self.quitting or not self.retry_usb or self.manual_stop:
-            return
-        if self.simulation:
-            if perf_counter() >= self.next_probe:
-                self.next_probe = perf_counter()+.25
-                if SESSION.is_file(): self.toggle()
             return
         if self.probe is None:
             if perf_counter() >= self.next_probe:
@@ -540,11 +528,7 @@ class Window(W.QWidget):
                 if self.task_window:
                     self.task_window.consume(*data)
                 continue
-            if kind == "sim_bench":
-                continue
-            if kind == "bench":
-                self.bench_sample = data
-            elif kind == "rate":
+            if kind == "rate":
                 self.rate = data
             elif kind == "iap":
                 self.iap.progress(data)
@@ -639,7 +623,6 @@ class Window(W.QWidget):
                 self.task_window.finish("连接已断开，任务结果未知",False)
             link.release()
             self.worker = None
-            self.bench_sample = None
             self.switching = False
             self.choice.hidePopup()
             self.choice.hide()
@@ -777,7 +760,10 @@ def main():
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("C3.MotorTest")
     app = W.QApplication(sys.argv)
     app.setApplicationName("电机测试软件")
-    window = Window(auto="--offline" not in sys.argv, simulation=SESSION.is_file() or "--sim" in sys.argv)
+    import os
+    if "--sim" in sys.argv or "C3_TEST_SESSION" in os.environ:
+        raise SystemExit("Unsupported launch mode")
+    window = Window(auto="--offline" not in sys.argv)
     if "--jlink" in sys.argv:
         window.bar.tabs.setCurrentIndex(window.panels.index(window.probe_pages))
         window.waves[0].start_preview()

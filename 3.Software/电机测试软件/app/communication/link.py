@@ -29,10 +29,6 @@ class _StopDuringSwitch(NamedTuple):
     source: int
 
 
-class _SimBench(NamedTuple):
-    values: dict
-
-
 class _Switch(NamedTuple):
     node: int
     revision: int
@@ -77,9 +73,6 @@ class Link:
 
     def publish(self, values):
         self.targets.write(values)
-
-    def sim_bench(self, values):
-        self.jobs.put(_SimBench(values))
 
     def select_node(self, node):
         self.jobs.put(str(node))
@@ -457,15 +450,6 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
                     job = jobs.get_nowait()
                 except Empty:
                     break
-                if isinstance(job, _SimBench):
-                    from app.can_driver.offline import OfflineBus
-                    try:
-                        if not isinstance(bus, OfflineBus) or transfer or switching:
-                            raise ValueError("仿真台架不可用")
-                        events.put(("sim_bench", bus.call(op="set", values=job.values)))
-                    except (OSError, ValueError) as e:
-                        events.put(("sim_bench", {"error":str(e)}))
-                    continue
                 if isinstance(job, str):
                     continue  # late node selection
                 if isinstance(job, _Switch):
@@ -615,9 +599,6 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
                 pending = 0
                 events.put(("done", message + "，请确认驱动器状态"))
             if now >= flush:
-                if getattr(bus,"bench_sample",None) is not None:
-                    events.put(("bench",bus.bench_sample))
-                    bus.bench_sample=None
                 progress.value = now
                 if not batch or samples.publish(batch):
                     batch.clear()

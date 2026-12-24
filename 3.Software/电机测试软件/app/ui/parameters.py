@@ -277,7 +277,6 @@ class ParameterPanel(W.QFrame):
             return
         link.parameter(request)
         self.pending = request
-        # Simulation MCP also reads OD entries hidden from the parameter table.
         if index not in self.values:
             return
         verb = "读取" if request[0] == 0x40 else "写入"

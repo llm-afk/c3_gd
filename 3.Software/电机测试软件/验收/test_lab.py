@@ -6,7 +6,7 @@ import csv
 import numpy as np
 from probe import records, RTT, normalize
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"电机测试软件"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from app.communication.history import History
 
 
@@ -50,7 +50,7 @@ class ReadBoundaryTests(unittest.TestCase):
     def test_hardware_requests_never_control(self):
         import json
         from types import SimpleNamespace
-        from app.ui.simulation_control import SessionRequests
+        from app.ui.session_requests import SessionRequests
         from app.communication.sdo import read_request
         requests=[]
         class Pipe:
@@ -62,7 +62,7 @@ class ReadBoundaryTests(unittest.TestCase):
             panel.pending=read_request(index)
             requests.append(index)
         panel.read_one=read
-        w=SimpleNamespace(parameters=panel,simulation=False,online=True,switching=False,quitting=False,
+        w=SimpleNamespace(parameters=panel,online=True,switching=False,quitting=False,
                           retry_usb=False,iap=SimpleNamespace(active=False),busy=False,trace_mode=0,
                           worker=SimpleNamespace(closing=SimpleNamespace(is_set=lambda:False)))
         replies=[]

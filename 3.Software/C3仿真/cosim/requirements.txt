@@ -1,2 +1,0 @@
-motulator==0.30.0
-numpy>=2
