@@ -1,0 +1,4 @@
+records/
+__pycache__/
+*.o
+*.exe

@@ -1,0 +1,157 @@
+"""GD32C103CB. Only the explicit hardware paths open a probe."""
+import os,json,time,hashlib,struct
+from pathlib import Path
+import numpy as np
+HERE=Path(__file__).resolve().parent
+SHA=lambda x:hashlib.sha256(x).hexdigest()
+STAT=struct.Struct('<20I')
+SIZE=131072
+BASE=0x08000000
+def check(ok,msg):
+    if not ok:raise RuntimeError(msg)
+def sync_write(file,data):
+    with file.open('xb') as out:
+        out.write(data);out.flush();os.fsync(out.fileno())
+    check(file.read_bytes()==data,'文件回读失败')
+def dump(p,j):
+    return b''.join(p.read(j,BASE+i,4096) for i in range(0,SIZE,4096))
+def idle(j):
+    check(not j.memory_read32(0x40012c44,1)[0]&0xc000,'主输出或自动输出已启用，禁止操作')
+def halt(p,j,uid):
+    p.target(j,uid)
+    idle(j)
+    if not j.halted():j.halt()
+    check(j.halted(),'暂停失败')
+    idle(j)
+def write(p,j,uid,data):
+    p.target(j,uid)
+    check(j.halted() and len(data)==SIZE,'目标状态异常')
+    idle(j)
+    check(j.flash(data,BASE)>=0,'Flash 写入失败')
+    p.target(j,uid)
+    check(j.halted() and dump(p,j)==data,'128 KiB 校验失败')
+def restore(p,j,path,say):
+    meta=json.loads((path/'backup.json').read_text())
+    uid=meta['uid']
+    old=(path/'original.bin').read_bytes()
+    check(len(old)==SIZE and SHA(old)==meta['sha256'],'备份损坏')
+    halt(p,j,uid)
+    say('正在恢复原始 Flash，保持连接')
+    write(p,j,uid,old)
+    j.reset(halt=True)
+    check(j.halted() and dump(p,j)==old,'复位校验失败')
+    (path/'restored.ok').write_text(SHA(old))
+    say('128 KiB 已恢复并复核，复位暂停，按现场规程重新上电')
+def cycle(p,j,path,say,stop,calibrate,show):
+    meta=json.loads((HERE/'image.json').read_text())
+    pair=p.images(HERE/'boot.bin',HERE/'fixture.bin')
+    for key,item in zip(['boot.bin','fixture.bin'],pair):
+        check(SHA(item[2])==meta[key],'工装镜像和清单不符')
+    uid=p.identity(j)
+    for pending in path.parent.glob('*/restore.required'):
+        if pending.read_text().strip()==uid and not (pending.parent/'restored.ok').exists():
+            raise RuntimeError('此板有未确认的恢复任务，请先选择恢复原始 Flash：'+str(pending.parent))
+    say('目标 '+uid+'  ·  双读备份')
+    p.target(j,uid)
+    idle(j)
+    old=dump(p,j)
+    check(len(old)==SIZE and old==dump(p,j),'Flash 两次读取不一致')
+    check(old[7168:7184]==b'\xff'*16,'存在升级请求，先完成原升级')
+    sync_write(path/'original.bin',old)
+    sync_write(path/'backup.json',json.dumps(dict(uid=uid,sha256=SHA(old)),indent=2).encode())
+    image=bytearray(old)
+    for _,addr,data in pair:image[addr-BASE:addr-BASE+len(data)]=data
+    check(not stop.is_set(),'已取消')
+    halt(p,j,uid)
+    check(dump(p,j)==old,'备份后 Flash 发生变化，未烧录')
+    sync_write(path/'restore.required',uid.encode())
+    try:
+        say('备份已验证，装入独立工装')
+        write(p,j,uid,bytes(image))
+        j.reset(halt=False)
+        time.sleep(.8)
+        idle(j)
+        j.rtt_start(block_address=meta['rtt'])
+        try:
+            stream(j,path,say,stop,calibrate,show)
+            say('已完成校准及后测' if calibrate else '已完成三路静态检测')
+        finally:
+            try: command(j,0)
+            finally:
+                time.sleep(.45)
+                j.rtt_stop()
+    finally:
+        try:
+            time.sleep(.25)
+            restore(p,j,path,say)
+        except Exception as e:
+            raise RuntimeError('尚未确认恢复，请安全停机后用原备份恢复：'+str(e)) from e
+def hardware(path,say,stop,calibrate,show,recovery=None):
+    import probe as p
+    j=p.driver()
+    try:
+        devices=j.connected_emulators()
+        check(len(devices)==1,'请只连接一只 J-Link')
+        p.attach(j,devices[0].SerialNumber,4000)
+        if recovery:restore(p,j,recovery,say)
+        else:cycle(p,j,path,say,stop,calibrate,show)
+    finally:j.close()
+def command(j,op):
+    check(j.rtt_write(0,[202,113,op,op^255])==4,'RTT 下行不可用')
+def rows(data):
+    return np.frombuffer(data,dtype='<u2').reshape(-1,10)
+def detect(data,mask):
+    m=rows(data)
+    result=[];good=0
+    for k in range(3):
+        valid=(m[:,8]&(1<<k))!=0
+        span=np.ptp(np.unwrap(m[valid,k+5].astype(float),period=65536))*360/65536 if valid.any() else 360
+        state='离线' if not valid.any() else '配置异常' if not mask&(1<<k) else '丢帧' if not valid.all() else '静止波动' if span>=3 else '正常'
+        if state=='正常':good|=1<<k
+        result.append(f'{state}  有效 {valid.mean():.1%}')
+    return good,result
+def stream(j,path,say,stop,calibrate,show):
+    start=last=time.monotonic()
+    ping=0;armed=None;first=None;pre=False;prev=None
+    rx=bytearray();buf=bytearray();s=None
+    with (path/'raw.bin').open('xb') as raw,(path/'status.bin').open('xb') as statuses:
+        while True:
+            now=time.monotonic()
+            check(not stop.is_set(),'已请求停止')
+            check(now-start<240,'超过工装时限')
+            check(now-last<(.095 if armed else 4),'RTT 状态超时')
+            if armed and now-ping>=.02:
+                command(j,8);ping=now
+            part=bytes(j.rtt_read(1,8192))
+            buf.extend(part);raw.write(part)
+            chunk=bytes(j.rtt_read(0,2048));rx.extend(chunk);statuses.write(chunk)
+            while len(rx)>=STAT.size:
+                s=STAT.unpack_from(rx);del rx[:STAT.size]
+                check(s[0]==0x31434645,'固件帧头不符')
+                last=now
+                if armed:
+                    check(s[2]<5 and not s[15] and not s[19] and s[16]==3 and s[14]==drops,'工装保护停止 '+str(s))
+                    check(now-armed<.6 or s[2] in (3,4),'启动未通过')
+                    if prev!=s[1]//5000:
+                        prev=s[1]//5000
+                        say(f'{now-armed:.1f} s   A 0x72={s[7]:02X} 0x16={s[9]:02X}   B 0x72={s[8]:02X} 0x16={s[10]:02X}')
+                elif first is None:first=s[1]
+            if s and not armed and s[1]-first>=8000 and len(buf)>=10000:
+                good,labels=detect(bytes(buf[:len(buf)//20*20]),s[4])
+                show('channels',labels)
+                if not calibrate:return
+                mask=good&3
+                check(mask,'无可校准主通道，已跳过运动')
+                check(s[2]==s[3]==s[15]==s[19]==0 and s[16:18]==(3,1) and 1100<s[11]<1550 and all(1800<v<2700 for v in s[12:14]),'自检、母线或温度不合格')
+                drops=s[14];armed=ping=now
+                say('开始强拖  ·  '+('A+B' if mask==3 else 'AB'[mask-1]))
+                command(j,mask)
+            if armed and not pre and now-armed>20.8:
+                pre=True
+                show('pre',(bytes(buf[:len(buf)//20*20]),good))
+            if armed and s[2]==4 and not s[3] and s[17]:
+                check(all(s[5+i]==12 and s[9+i]==8 for i in range(2) if mask&(1<<i)),'ANLC 未验证')
+                check(len(buf)%20==0,'RTT 尾帧不完整')
+                show('done',(bytes(buf),good))
+                return
+            time.sleep(.002)
