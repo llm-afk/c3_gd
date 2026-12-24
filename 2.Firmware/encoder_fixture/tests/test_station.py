@@ -1,10 +1,27 @@
 """No probe opened. Replays the real backup/restore and RTT host paths."""
 import tempfile,threading,unittest
 from unittest.mock import patch
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[3]/'3.Software/编码器校准工装'))
 import station as S
 from station import Path,struct,np
-from curves import simulation,curves
+from curves import curves
 import probe as P
+
+def simulation(mask=7):
+    t=np.arange(45000)
+    x=t*.600012
+    m=np.zeros((len(t),10),dtype='<u2')
+    m.view('<u4')[:,0]=t*1000
+    m[:,4]=np.round((x*10%360)*65536/360).astype('<u2')
+    m[:,8]=mask;m[21300:,8]|=32;m[25000:,8]|=64;m[:,9]=7000
+    for i,ratio in enumerate([-1,1,-30/(23*30.25)]):
+        a=ratio*x+80*i
+        amp=np.where(t<25000,6-i*1.7,[.63,.94,2.6][i])
+        raw=a+amp*(np.sin(np.deg2rad(2*a))+0.21*np.sin(np.deg2rad(5*a)))
+        m[:,5+i]=np.round((raw%360)*65536/360).astype('<u2')
+    return m.tobytes()
 
 class Fake:
     def __init__(self):

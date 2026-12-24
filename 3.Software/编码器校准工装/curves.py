@@ -31,7 +31,7 @@ def curves(data,mask,post):
         if np.any(count==0):continue
         result[k]=(np.bincount(bins,weights=err,minlength=360)/count,max(abs(err)))
     return result
-def draw(pair,path,sim):
+def draw(pair,path):
     fig=Figure(figsize=(10.4,5.6),dpi=100,facecolor='white')
     axs=fig.subplots(2,1,sharex=True,sharey=True)
     for ax,group,title in zip(axs,pair,['校准前   /   ANLC 关闭','校准后   /   已成功的主编码器启用 ANLC']):
@@ -46,7 +46,7 @@ def draw(pair,path,sim):
             ax.legend(loc='lower right',bbox_to_anchor=(1,1),ncol=3,frameon=False,fontsize=9)
     axs[1].set_xlabel('各编码器参考单圈角度 (°)')
     fig.subplots_adjust(left=.084,right=.975,bottom=.165,top=.90,hspace=.42)
-    fig.text(.085,.028,('模拟数据   ·   ' if sim else '')+'7 A   /   100 rpm     曲线按 1° 分箱平均，峰值取原始残差绝对值。参考为强拖指令折算，含跟转与传动误差。',fontsize=9,color='#4e6474')
+    fig.text(.085,.028,'7 A   /   100 rpm     曲线按 1° 分箱平均，峰值取原始残差绝对值。参考为强拖指令折算，含跟转与传动误差。',fontsize=9,color='#4e6474')
     if path:
         fig.savefig(path/'compare.png',dpi=155)
         heads=['angle_deg'];columns=[np.arange(360)+.5]
@@ -54,16 +54,3 @@ def draw(pair,path,sim):
             for i,(y,_) in (group or {}).items():heads.append(key+'_'+'ABC'[i]);columns.append(y)
         np.savetxt(path/'compare.csv',np.column_stack(columns),delimiter=',',header=','.join(heads),comments='',fmt='%.6f')
     return fig
-def simulation(mask=7):
-    t=np.arange(45000)
-    x=t*.600012
-    m=np.zeros((len(t),10),dtype='<u2')
-    m.view('<u4')[:,0]=t*1000
-    m[:,4]=np.round((x*10%360)*65536/360).astype('<u2')
-    m[:,8]=mask;m[21300:,8]|=32;m[25000:,8]|=64;m[:,9]=7000
-    for i,ratio in enumerate([-1,1,-30/(23*30.25)]):
-        a=ratio*x+80*i
-        amp=np.where(t<25000,6-i*1.7,[.63,.94,2.6][i])
-        raw=a+amp*(np.sin(np.deg2rad(2*a))+0.21*np.sin(np.deg2rad(5*a)))
-        m[:,5+i]=np.round((raw%360)*65536/360).astype('<u2')
-    return m.tobytes()

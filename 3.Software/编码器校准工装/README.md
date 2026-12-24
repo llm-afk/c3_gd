@@ -1,10 +1,9 @@
-# C3 GD 编码器工装 Demo
+# C3 GD 编码器工装
 
-软件只分发一个合并镜像 fixture.bin（Boot 和 App），image.json 提供长度、校验和及 RTT 地址。源码位于 2.Firmware/encoder_fixture。双击 start.cmd，默认离线演示。使用 Windows x64、Python 3.12（含 Tk）和 requirements.txt 中的包。实机另需 SEGGER J-Link 64 位驱动及一只空闲探针，退出 J-Scope 和其他控制端。只适配已核准的 GD32C103CB、128 KiB 主 Flash、10 对极、30.25 减速比、输出齿轮 30 带 C 齿轮 23 的空载台架。本版经过离线验证，首次联机先选择仅检测。
+软件只分发一个合并镜像 fixture.bin（Boot 和 App），image.json 提供长度、校验和及 RTT 地址。源码位于 2.Firmware/encoder_fixture。双击 start.cmd，默认进入“仅检测三路”，点击开始并确认后才连接硬件。使用 Windows x64、Python 3.12（含 Tk）和 requirements.txt 中的包。实机另需 SEGGER J-Link 64 位驱动及一只空闲探针，退出 J-Scope 和其他控制端。只适配已核准的 GD32C103CB、128 KiB 主 Flash、10 对极、30.25 减速比、输出齿轮 30 带 C 齿轮 23 的空载台架。
 
 ## 操作
 
-- 离线演示用模拟数据演示前后图。compare.png 和 compare.csv 为示例。
 - 仅检测三路会先备份、换刷、配置易失寄存器、启动至少 800 ms 且确认失能后，取最近连续 400 ms 检测各路有效帧和静止波动并恢复原程序。不使能，不发校准请求。卡片有效率按已记录的 1 kHz 样本统计。窗口中有缺帧则等待新窗口，持续异常不启动。静止合格不能证明磁路全圈线性正常。
 - 检测并校准时，A、B 中静止检测合格的通道各触发一次。C 只参与检测和对照。启动前缺任意一路均可跳过，只有 C 或全部离线时不强拖。运行中已选择的主通道持续失效、跳数、跟转异常、保护动作或 RTT 超时会停止，不自动重试。
 - 点击请求停止会停止续期并请求失能。软件停止不替代外部急停。意外断电或探针拔出时无法保证自动恢复。重新接好后选恢复原始 Flash，选择原记录中的 backup.json，校验 UID、备份长度和 SHA-256 后恢复。
@@ -19,9 +18,3 @@
 10 kHz 采样，RTT 上行 1 每 10 拍记录一组。上行 0 每 20 ms 上报状态，命令和心跳走下行 0，100 ms 未续期停止。无 CAN 控制。烧录和恢复使用 SWD。records 下每次实机记录保存 original.bin、backup.json、raw.bin、status.bin 和运行日志。主 Flash 全区 131072 字节双读备份，测试后整区恢复和逐字节校验，复位暂停并生成 restored.ok。选项字节、芯片系统区和编码器 MTP 不在备份内。原程序恢复后请按现场规程重新上电。
 
 误差图前后各取 15 秒匀速段。把电角度连续展开，除以 10，再按各自传动比折算，估计方向并减去固定零位差。各自周期按 1° 分箱平均，峰值取分箱前最大绝对残差。无有效周期的通道不画。结果包含跟转误差、齿隙和传动误差，不能直接当作绝对 INL。
-
-## 构建与测试
-
-- python -B test_station.py 运行模拟备份、异常恢复、RTT 和三路组合测试，不连接探针。
-- 在 2.Firmware/encoder_fixture 中运行 python -B build.py 依赖 Git、Arm GNU 工具链和 mingw32-make。临时导出 a014112 的 2.Firmware，应用 base.patch 和 extra 中所需的本地开发差异，再覆盖 fw 中的工装源文件。固件不加载 FlashDB，不启动 CAN 或参数任务。无需改写生产目录。保留完整 Git 历史。
-- mock.c 用于 PC 端模拟寄存器、CRC、缺路、卡住、校准超时和跟转失败。
