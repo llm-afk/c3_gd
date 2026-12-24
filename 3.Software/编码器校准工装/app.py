@@ -8,8 +8,8 @@ import multiprocessing as mp
 from matplotlib.figure import Figure
 from matplotlib import rcParams
 rcParams.update({"font.family":"Microsoft YaHei","axes.unicode_minus":False})
-MODES=['仅检测三路','监测三路 · 校准 B','恢复原始 Flash']
-DETECT,CALIBRATE,RESTORE=MODES
+MODES=['仅检测三路','监测三路 · 校准 B','恢复原始 Flash','B 校准 · 独立温保 254D']
+DETECT,CALIBRATE,RESTORE,EXTERNAL=MODES
 INK='#17384b'; BG='#edf3f6'
 class SharedGate:
     def __init__(self):
@@ -68,7 +68,7 @@ class App:
         if self.mode.get()==CALIBRATE and not self.busy and not getattr(self,'opening',False):
             self.start()
     def mode_changed(self,*_):
-        mode=self.mode.get()
+        mode=CALIBRATE if self.mode.get()==EXTERNAL else self.mode.get()
         self.go.config(text='连接检测' if mode==CALIBRATE else '执行')
         self.phase.set('B / U1    XY  ·  X 轴 0xB4    |    20 A    600 rpm    |    10 kHz RTT    |    A、C 仅监测' if mode==CALIBRATE else mode)
         self.note.set({
@@ -92,7 +92,7 @@ class App:
     def channels(self,labels):
         for i,b in enumerate(self.cards):b.config(text=['A    XY','B    XY','C    4Z'][i]+'     '+labels[i])
     def render(self,path):
-        if self.mode.get()!=CALIBRATE:return
+        if self.mode.get() not in (CALIBRATE,EXTERNAL):return
         if self.canvas:self.canvas.get_tk_widget().destroy()
         fig=Figure(figsize=(10,4.5),dpi=100)
         fig.subplots_adjust(left=.078,right=.975,top=.92,bottom=.105,hspace=.77)
@@ -187,7 +187,7 @@ class App:
             gate=self.gate
             if not gate or not gate.valid&2 or gate.request or self.stop.is_set():return
             mask=gate.valid&2
-            names='仅 B（U1）'
+            names='仅 B（U1）'+(' · 无电机 NTC，须确认独立绕组过温切断有效' if gate.external else '')
             self.confirming=True;self.go.config(state='disabled')
             ok=messagebox.askokcancel('开始校准',f'目标 {self.identity}    '+names+'   ·   20 A、600 rpm，最长 232 秒，输出约 74 圈。成功后可能自动写入编码器 MTP，恢复 MCU 无法撤销。确认电机固定、轴系脱开可连续旋转、人员隔离、供电散热和整机已验证可承受本次 20 A 持续负载、独立过流和过温保护有效、有人值守能独立断电。',default='cancel')
             self.confirming=False
@@ -197,7 +197,8 @@ class App:
                     self.go.config(text='校准中',state='disabled')
                 else:self.go.config(state='normal' if gate.valid&2 else 'disabled')
             return
-        mode=self.mode.get();recovery=None
+        external=self.mode.get()==EXTERNAL and not pending
+        mode=CALIBRATE if external else self.mode.get();recovery=None
         if pending:
             recovery,uid=pending
             mode=RESTORE
@@ -208,6 +209,7 @@ class App:
         extra={DETECT:'只做静态检测，不发起运动或校准。',CALIBRATE:'自动检测 A / B / C。先备份、换刷并保持失能，点击开始并确认后才转动。',RESTORE:'将按备份覆盖同 UID 的全部 128 KiB Flash。'}[mode]
         if pending:
             extra=f'板号 {uid} 有未完成的恢复任务。\n备份 {recovery.name}\n核对原始备份及板号，仅在主 Flash 不一致时恢复。恢复后复位暂停，不自动开始校准。'
+        if external:extra='仅限 254D5336，电机 NTC 未接。请确认独立绕组超温切断有效。先失能检测，手动确认后才启动。'
         self.opening=True
         confirmed=messagebox.askokcancel('确认恢复原始 Flash' if pending else '确认工装模式',extra+'\n仅限匹配的 10 对极 GD32C103CB 台架。确认目标已失能、供电稳定、无其他控制端，允许暂停、复位和刷写。',default='cancel')
         self.opening=False
@@ -220,6 +222,7 @@ class App:
         self.live.reset()
         self.success=False
         self.gate=SharedGate() if mode==CALIBRATE else None
+        if self.gate:self.gate.external=external
         self.busy=True;self.stop.clear();self.stopbtn.config(state='normal')
         self.menu.config(state='disabled');self.go.config(state='disabled')
         self.channels(['待检测' if mode!=RESTORE else '不检测']*3);self.turns=Turns();self.render(None)
@@ -266,7 +269,7 @@ class App:
                     if not x[:1].isdigit() or '0x72' not in x:
                         self.note.set(x)
                     if x.startswith('失能监测中') or x.startswith('B 单路'):
-                        self.note.set(f'板号 {self.identity}    ·    B / U1    XY    X 轴 0xB4    滤波 0x88    |    20 A    600 rpm    |    最近 1 秒通信统计')
+                        self.note.set(('独立温保 · ' if self.gate and self.gate.external else '')+f'板号 {self.identity}    ·    B / U1    XY    X 轴 0xB4    滤波 0x88    |    20 A    600 rpm    |    最近 1 秒通信统计')
                 if k=='pending':self.pending=x
                 if k=='error':
                     self.outcome='已停止' if x=='已请求停止' else '任务中止'
@@ -274,7 +277,7 @@ class App:
                     if x!='已请求停止':messagebox.showerror('工装提示',x)
                 if k=='end':
                     self.dismiss_mtp()
-                    self.gate=None;self.go.config(text='重新检测' if self.mode.get()==CALIBRATE else '执行')
+                    self.gate=None;self.go.config(text='重新检测' if self.mode.get() in (CALIBRATE,EXTERNAL) else '执行')
                     self.busy=False;self.stopbtn.config(state='disabled');self.go.config(state='normal');self.menu.config(state='normal')
                     if self.restored:
                         self.phase.set((self.outcome+'    |    ' if self.outcome else '')+'原程序已恢复并校验    ·    复位暂停')

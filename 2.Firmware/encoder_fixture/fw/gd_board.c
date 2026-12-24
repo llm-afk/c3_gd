@@ -10,6 +10,7 @@ volatile kth_window_t gd_kth_window;
 #endif
 #include "gd_gate.h"
 #include "gd_ntc.h"
+#include "fixture_temp.h"
 
 // No software command may route PWM to unverified hardware.
 enum { BOARD_COMMISSIONED = 0 };
@@ -170,15 +171,15 @@ static void pwm_enable(bool enable)
     __disable_irq();
     gd_gate_result_t pre=GATE_OK;
     if (gd_stage!=3) pre=GATE_STAGE;
-    else if (analog[4]<=462 || analog[4]>=2700) pre=GATE_MOTOR_NTC;
+    else if (!fixture_motor_input(analog[4])) pre=GATE_MOTOR_NTC;
     else if (trip!=AXIS_FAULT_NONE) pre=GATE_TRIPPED;
 #ifdef GD_CONSOLE
     else if (!gd_ident_active()) pre=GATE_INACTIVE;
-    else if (!isfinite(motor())) pre=GATE_MOTOR_NTC;
+    else if (!FIXTURE_EXTERNAL && !isfinite(motor())) pre=GATE_MOTOR_NTC;
     else if (!isfinite(driver())) pre=GATE_DRIVER_NTC;
 #elif defined(GD_SWEEP)
     else if (!gd_sweep_active()) pre=GATE_INACTIVE;
-    else if (!isfinite(motor())) pre=GATE_MOTOR_NTC;
+    else if (!FIXTURE_EXTERNAL && !isfinite(motor())) pre=GATE_MOTOR_NTC;
     else if (!isfinite(driver())) pre=GATE_DRIVER_NTC;
 #else
     else if (!BOARD_COMMISSIONED) pre=GATE_LOCKED;
@@ -875,7 +876,7 @@ void TIMER0_Channel_IRQHandler(void)
         diag10[7]=lo|(hi<<16);
     }
     // 10k dividers, B3950 motor and B3900 board. Round the 80 C boundary toward earlier shutdown.
-    if(gd_sweep_active() && (analog[4]<=462 || analog[4]>=2700 ||
+    if(gd_sweep_active() && (!fixture_motor_input(analog[4]) ||
         analog[5]<=473 || analog[5]>=2700))shut_down(AXIS_FAULT_CONFIG);
     axis_fast_loop();
 #ifdef GD_ENC_HOLD

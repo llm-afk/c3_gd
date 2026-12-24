@@ -61,18 +61,27 @@ def restore(p,j,path,say):
     idle(j)
     (path/'restored.ok').write_text(SHA(old))
     say('128 KiB 已恢复并复核，复位暂停，按现场规程重新上电')
+EXTERNAL_UID='254D53364836510454483342'
+EXTERNAL_MAGIC=0x32434645
+
 def cycle(p,j,path,say,stop,calibrate,show):
-    meta=json.loads((HERE/'image.json').read_text())
+    external=getattr(calibrate,'external',False)
+    source=HERE/'external_254d' if external else HERE
+    meta=json.loads((source/'image.json').read_text())
     check((meta.get('mask'),meta.get('ctrl'),meta.get('id_a'),meta.get('rpm'),meta.get('hz'),meta.get('gain'))==
           (2,24,20,600,10000,['0xB4','0xB4','0x00']),'请使用配套的 B 单路镜像')
     check(meta.get('voltage')==[20,70] and meta.get('words')==38,'工装电压窗口或协议不匹配')
     check(meta.get('manual_b_mtp')==1 and meta.get('initial_b_ctrl')==8,'工装镜像版本不匹配')
-    payload=(HERE/'fixture.bin').read_bytes()
+    check(meta.get('external_uid')==(EXTERNAL_UID if external else None),'温度保护模式与镜像不符')
+    payload=(source/'fixture.bin').read_bytes()
     check(SHA(payload)==meta['sha256'],'工装镜像和清单不符')
     n=meta['boot_size']
     check(49<=n<=7168 and payload[n:8192]==b'\xff'*(8192-n),'Boot 填充区异常')
     pair=p.images(payload[:n],payload[8192:])
     uid=p.identity(j)
+    if external:
+        check(uid==EXTERNAL_UID,'独立绕组保护模式仅适用 254D5336 指定板，未换刷')
+        say('254D5336 · 使用独立绕组过温保护 · 无电机 NTC 读数')
     pending=[m.parent for m in path.parent.glob('*/restore.required')
              if m.read_text().strip()==uid and not (m.parent/'restored.ok').exists()]
     if pending:
@@ -87,7 +96,7 @@ def cycle(p,j,path,say,stop,calibrate,show):
     check(len(old)==SIZE and old==dump(p,j),'Flash 两次读取不一致')
     check(old[7168:7184]==b'\xff'*16,'存在升级请求，先完成原升级')
     sync_write(path/'tested.bin',payload)
-    sync_write(path/'image.json',(HERE/'image.json').read_bytes())
+    sync_write(path/'image.json',(source/'image.json').read_bytes())
     sync_write(path/'original.bin',old)
     sync_write(path/'backup.json',json.dumps(dict(uid=uid,sha256=SHA(old)),indent=2).encode())
     image=bytearray(old)
@@ -165,15 +174,16 @@ def capture_tail(j,path,say):
     return row if ok else None
 
 def eligible(s):
-    return (s[0]==0x31434645 and s[2]==6 and not s[3] and s[6]==13 and
+    return (s[0] in (0x31434645,EXTERNAL_MAGIC) and s[2]==6 and not s[3] and s[6]==13 and
             s[8]&0xf0==0x20 and s[10]==0 and not s[15] and s[16:18]==(3,1)
             and s[18]>>24==0 and not s[19] and s[20]==8 and not s[29]
             and all(0<=v<16 for v in s[21:29:2]) and not any(s[22:29:2])
-            and bus_ok(s[11]) and 462<s[12]<2700 and 473<s[13]<2700)
+            and bus_ok(s[11]) and (4000<=s[12]<=4095 if s[0]==EXTERNAL_MAGIC else 462<s[12]<2700) and 473<s[13]<2700)
 
 def offer_mtp(j,path,say,stop,gate,show,row,uid):
     # Only valid inside this session, after B returned status 2 and the bridge is off.
     if not eligible(row) or gate.request!=2 or gate.decision or stop.is_set():return
+    if row[0]==EXTERNAL_MAGIC and (uid!=EXTERNAL_UID or not getattr(gate,"external",False)):return
     stat=path/'status.bin'
     rem=stat.stat().st_size%STAT.size
     rx=bytearray(stat.read_bytes()[-rem:] if rem else b'')
@@ -186,7 +196,7 @@ def offer_mtp(j,path,say,stop,gate,show,row,uid):
         while len(rx)>=STAT.size:
             r=STAT.unpack_from(rx)
             del rx[:STAT.size]
-            check(r[0]==0x31434645,'状态同步异常')
+            check(r[0]==row[0],'状态同步异常')
             yield r
     say('已关桥 · B 未达标，等待选择是否写入 MTP')
     deadline=time.monotonic()+65
@@ -319,12 +329,16 @@ def idle_failure(s):
         return f"失能自检未通过 · 故障 0x{s[15]:04X} · 门控 {s[19]}"
     return "未收到连续失能数据"
 
+def start_temperature_ok(s):
+    motor_ok=4000<=s[12]<=4095 if s[0]==EXTERNAL_MAGIC else 816<s[12]<2700
+    return motor_ok and 827<s[13]<2700
+
 def ready_reason(s):
     if s[29]&0x80000000:return 'NTC 异常 · 仅检测三路，禁止校准'
     if s[2] or s[3] or not s[17]:return '等待失能'
     if s[15] or s[16]!=3 or s[19]:return '驱动器自检未通过'
     if not bus_ok(s[11]):return '母线超出启动范围'
-    if not (816<s[12]<2700 and 827<s[13]<2700):return '温度或 NTC 不符合启动条件'
+    if not start_temperature_ok(s):return '温度或 NTC 不符合启动条件'
     if s[6]!=3 or s[10]!=8 or (s[18]>>8)&255!=6 or not s[4]&2:return 'B 配置未就绪'
     return ''
 
@@ -340,6 +354,7 @@ class StartGate:
 def stream(j,path,say,stop,calibrate,show):
     start=last=time.monotonic()
     gate=calibrate if hasattr(calibrate,'request') else None
+    external=getattr(gate,"external",False)
     ready_at=None;last_check=0;cal_tick=None;post_tick=None
     next_view=0;cursor=0
     ping=0;armed=None;prev=None;stable_since=None;last_drop=None;next_rates=0;mask=2
@@ -357,7 +372,7 @@ def stream(j,path,say,stop,calibrate,show):
             chunk=bytes(j.rtt_read(0,2048));rx.extend(chunk);statuses.write(chunk)
             while len(rx)>=STAT.size:
                 s=STAT.unpack_from(rx);del rx[:STAT.size]
-                check(s[0]==0x31434645,'固件帧头不符')
+                check(s[0]==(EXTERNAL_MAGIC if external else 0x31434645),'固件帧头不符')
                 last=now
                 if armed:
                     if s[6]==7 and cal_tick is None:cal_tick=s[1]
@@ -365,7 +380,7 @@ def stream(j,path,say,stop,calibrate,show):
                     if timed_out(s,mask,drops) or (s[6] in (13,15) and s[14]==drops and s[16]==3 and not s[3] and not s[15] and not s[19]):
                         say(f'B 终态 0x72=0x{s[8]:02X}  0x16=0x{s[10]:02X}')
                         end=len(buf)//20*20
-                        if end>cursor:show('live',(s[1]/10000,s[12],s[13],bytes(buf[cursor:end])))
+                        if end>cursor:show('live',(s[1]/10000,0 if external else s[12],s[13],bytes(buf[cursor:end])))
                         say('校准未成功')
                         raise CalibrationFailed('校准未成功')
                     check(s[2]<5 and not s[15] and not s[19] and s[16]==3 and s[14]==drops,fault_description(s))
@@ -378,7 +393,7 @@ def stream(j,path,say,stop,calibrate,show):
                 check(end>=20 and abs(int.from_bytes(buf[end-20:end-16],'little')-100*s[1])<65000,'RTT 数据与状态不同步')
             done=armed and s and s[2]==4 and not s[3] and s[17]
             if s and (now>=next_view or done) and end>cursor:
-                show('live',(s[1]/10000,s[12],s[13],bytes(buf[cursor:end])))
+                show('live',(s[1]/10000,0 if external else s[12],s[13],bytes(buf[cursor:end])))
                 cursor=end;next_view=now+.08
             if armed:
                 if now>=next_rates and end:
@@ -449,9 +464,9 @@ def stream(j,path,say,stop,calibrate,show):
                                 say('失能监测中 · B 静止合格后可开始 · 120 秒未操作将恢复原程序')
                     if gate and gate.request:
                         check(ready_at is not None and gate.request==valid==2,'B 未就绪或状态变化')
-                        check(s[2]==s[3]==s[15]==s[19]==0 and s[16:18]==(3,1) and bus_ok(s[11]) and 816<s[12]<2700 and 827<s[13]<2700,'自检、母线或温度不合格')
+                        check(s[2]==s[3]==s[15]==s[19]==0 and s[16:18]==(3,1) and bus_ok(s[11]) and start_temperature_ok(s),'自检、母线或温度不合格')
                         check(not stop.is_set(),'已请求停止')
                         say('B 单路强拖 · 20 A · 600 rpm · 50 A 跳闸')
                         drops=s[14];armed=ping=now
-                        command(j,2)
+                        command(j,0x42 if external else 2)
             time.sleep(.001)

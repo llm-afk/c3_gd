@@ -2,8 +2,11 @@
 from pathlib import Path
 import subprocess,shutil,tempfile,sys,json,hashlib,zipfile
 here=Path(__file__).resolve().parent
+external='--external-254d' in sys.argv
+if external:sys.argv.remove('--external-254d')
 src=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else here.parent
 out=here.parents[1]/'3.Software/编码器校准工装'
+if external:out=out/'external_254d'
 def change(file,*pairs):
  t=file.read_text(encoding='utf-8-sig')
  for a,b in pairs:
@@ -21,6 +24,12 @@ with tempfile.TemporaryDirectory() as temp:
  change(root/'gd/gd.mk',('--repo .',f'--repo "{src.as_posix()}"'))
  for file in (here/'fw').glob('*'):
   if file.suffix in ['.h','.c']:shutil.copyfile(file,app/'platform/gd'/file.name)
+ if external:
+  # This fixture has a separate winding trip. Keep board NTC and all other trips.
+  change(app/'axis/axis_protection.c',
+    ('    active = ntc_trip(active, f->motor_c, c->motor_trip_c, AXIS_FAULT_TEMPERATURE);',
+     '    // Winding protection is external on this fixture only.'))
+  change(root/'gd/gd.mk',('-DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1','-DFIXTURE_EXTERNAL_254D -DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1'))
  change(root/'gd/gd.mk',('-DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=8 -DGD_KTH_B_AXIS=8','-DGD_SCOPE_200 -DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=6 -DGD_KTH_B_AXIS=6'))
  change(app/'app/main.c',('static void main_task','#include "fixture.h"\nstatic void main_task'),
  ('        sys_can_tick(xTaskGetTickCount());','        fixture_poll();'),
@@ -40,5 +49,6 @@ with tempfile.TemporaryDirectory() as temp:
   else:image=boot.ljust(8192,b'\xff')+file.read_bytes()
  syms=subprocess.check_output(['arm-none-eabi-nm',file.with_suffix('.elf')],text=True)
  addr=next(int(s.split()[0],16) for s in syms.splitlines() if s.endswith(' _SEGGER_RTT'))
+ out.mkdir(exist_ok=True)
  (out/'fixture.bin').write_bytes(image)
- (out/'image.json').write_text(json.dumps(dict(id_a=20,rpm=600,hz=10000,initial_b_ctrl=8,manual_b_mtp=1,mask=2,ctrl=24,voltage=[20,70],words=38,gain=['0xB4','0xB4','0x00'],rtt=addr,boot_size=len(boot),sha256=hashlib.sha256(image).hexdigest()),indent=2))
+ (out/'image.json').write_text(json.dumps(dict(**({'external_uid':'254D53364836510454483342'} if external else {}),id_a=20,rpm=600,hz=10000,initial_b_ctrl=8,manual_b_mtp=1,mask=2,ctrl=24,voltage=[20,70],words=38,gain=['0xB4','0xB4','0x00'],rtt=addr,boot_size=len(boot),sha256=hashlib.sha256(image).hexdigest()),indent=2))

@@ -248,10 +248,33 @@ class Bench(unittest.TestCase):
             self.assertIn('mtp_close',events)
             if sent:self.assertIn({0:'未知',2:'待核实',4:'拒绝'}[reply],events['mtp_result'])
 
+    def test_external_identity_and_restore(self):
+        gate=S.StartGate()
+        gate.external=True
+        def run():
+            S.cycle(self.j,self.j,self.path,lambda msg:None,threading.Event(),gate,None)
+        with patch('station.time.sleep'),patch('station.stream'):
+            with self.assertRaisesRegex(RuntimeError,'254D5336'):run()
+            self.assertEqual(self.j.writes,0)
+            self.j.uid=S.EXTERNAL_UID
+            run()
+            self.assertEqual(self.j.writes,2)
+            self.assertEqual(self.j.flash_data,self.j.old)
+
+    def test_external_temp(self):
+        row=[0]*38
+        row[0]=S.EXTERNAL_MAGIC
+        row[12:14]=[4095,2025]
+        self.assertTrue(S.start_temperature_ok(row))
+        for idx,val in [(0,0x31434645),(12,3999),(13,827),(13,2700)]:
+            bad=row.copy()
+            bad[idx]=val
+            self.assertFalse(S.start_temperature_ok(bad))
+
     def test_stream(self):
-        for mask in [7,2,6,5,0]:
+        for mask in [7,2,6,5,0,3]:
             folder=self.path/str(mask);folder.mkdir()
-            gate=S.StartGate();sent=[]; events=[]
+            gate=S.StartGate();gate.external=mask==3;sent=[]; events=[]
             class Clock:
                 t=0
                 def monotonic(self):return self.t
@@ -267,7 +290,7 @@ class Bench(unittest.TestCase):
                         return m.tobytes()
                     done=self.tick>=50000 and sent
                     state=4 if done else 3 if sent else 0
-                    return S.STAT.pack(0x31434645,self.tick,state,int(state==3),mask,3,12 if done else 3,2,50 if done else 2,0,8,1320,2010,2120,0,0,3,int(state!=3),0x080606,0,8,*([50,8]*4),*([0]*9))
+                    return S.STAT.pack(S.EXTERNAL_MAGIC if gate.external else 0x31434645,self.tick,state,int(state==3),mask,3,12 if done else 3,2,50 if done else 2,0,8,1320,4095 if gate.external else 2010,2120,0,0,3,int(state!=3),0x080606,0,8,*([50,8]*4),*([0]*9))
                 def rtt_write(self,ch,d):sent.append(d[2]);return 4
             stop=threading.Event()
             def show(k,x):
@@ -279,8 +302,8 @@ class Bench(unittest.TestCase):
             with patch('station.time',Clock()):
                 if mask&2:
                     S.stream(RTT(),folder,lambda v:None,stop,gate,show)
-                    self.assertEqual(sent[0],2)
-                    self.assertEqual(sent.count(2),1)
+                    self.assertEqual(sent[0],0x42 if gate.external else 2)
+                    self.assertEqual(sent.count(0x42 if gate.external else 2),1)
                     self.assertIn('done',events)
                 else:
                     with self.assertRaisesRegex(RuntimeError,'停止'):
