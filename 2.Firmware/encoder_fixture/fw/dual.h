@@ -15,7 +15,7 @@ static void init_xy(void){
    continue;
   }
   if((v&~8u)||(s&48)||p!=(i==2?8:6)||gd_sweep_active()||(TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN)){if(i<2)cal[i][0]=14;continue;}
-  uint8_t regs[]={0x16,0x11,0x12,0x0d}, vals[]={0,0,(m&248u)|1,i==2?0x66:0x88};
+  uint8_t regs[]={0x16,0x11,0x12,0x0d}, vals[]={0,i==0?0xA7u:i==1?0xB4u:0u,(m&248u)|1,i==2?0x66:0x88};
   uint32_t rx;
   bool ok=kth_transfer(i,0x20240101u,&rx);
   for(unsigned k=0;k<4 && ok;k++)ok=kth_transfer(i,0x33000000u|((unsigned)regs[k]<<16)|((unsigned)vals[k]<<8),&rx);

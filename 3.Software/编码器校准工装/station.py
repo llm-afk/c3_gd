@@ -59,6 +59,7 @@ def cycle(p,j,path,say,stop,calibrate,show):
     old=dump(p,j)
     check(len(old)==SIZE and old==dump(p,j),'Flash 两次读取不一致')
     check(old[7168:7184]==b'\xff'*16,'存在升级请求，先完成原升级')
+    sync_write(path/'image.json',(HERE/'image.json').read_bytes())
     sync_write(path/'original.bin',old)
     sync_write(path/'backup.json',json.dumps(dict(uid=uid,sha256=SHA(old)),indent=2).encode())
     image=bytearray(old)
@@ -75,8 +76,8 @@ def cycle(p,j,path,say,stop,calibrate,show):
         idle(j)
         j.rtt_start(block_address=meta['rtt'])
         try:
-            stream(j,path,say,stop,calibrate,show)
-            say('已完成校准及后测' if calibrate else '已完成三路静态检测')
+            result=stream(j,path,say,stop,calibrate,show)
+            say('未启动校准' if result is False else '已完成校准及后测' if calibrate else '已完成三路静态检测')
         finally:
             try: command(j,0)
             finally:
@@ -126,12 +127,25 @@ def settled(data,status):
 
 class CalibrationFailed(RuntimeError):pass
 
+def fault_description(s):
+    reason=s[18]>>24
+    lane,code=divmod(reason,16)
+    if lane in (1,2) and 1<=code<=4:
+        return '工装保护停止 · '+'AB'[lane-1]+' 路'+['','连续缺帧','单拍跳变','整圈跟转偏差','校准前状态异常'][code]
+    return '工装保护停止 '+str(s)
 def timed_out(s,mask,drops):
     return (s[2]==6 and not s[3] and s[14]==drops and not s[15] and s[16]==3 and not s[19]
             and any(s[5+i]==15 and s[9+i]==0 for i in range(2) if mask&(1<<i)))
 
+class StartGate:
+    def __init__(self):
+        self.request=0
+        self.valid=0
+
 def stream(j,path,say,stop,calibrate,show):
     start=last=time.monotonic()
+    gate=calibrate if isinstance(calibrate,StartGate) else None
+    ready_at=None;last_check=0
     next_view=0;cursor=0
     ping=0;armed=None;pre=False;prev=None
     rx=bytearray();buf=bytearray();s=None
@@ -139,7 +153,7 @@ def stream(j,path,say,stop,calibrate,show):
         while True:
             now=time.monotonic()
             check(not stop.is_set(),'已请求停止')
-            check(now-start<240,'超过工装时限')
+            check(now-(armed or start)<240,'超过工装时限')
             check(now-last<(.095 if armed else 4),'RTT 状态超时')
             if armed and now-ping>=.02:
                 command(j,8);ping=now
@@ -154,7 +168,7 @@ def stream(j,path,say,stop,calibrate,show):
                     if timed_out(s,mask,drops):
                         say('校准未成功')
                         raise CalibrationFailed('校准未成功')
-                    check(s[2]<5 and not s[15] and not s[19] and s[16]==3 and s[14]==drops,'工装保护停止 '+str(s))
+                    check(s[2]<5 and not s[15] and not s[19] and s[16]==3 and s[14]==drops,fault_description(s))
                     check(now-armed<.6 or s[2] in (3,4),'启动未通过')
                     if prev!=s[1]//5000:
                         prev=s[1]//5000
@@ -164,20 +178,44 @@ def stream(j,path,say,stop,calibrate,show):
                 show('live',(s[1]/10000,s[12],s[13],b''.join(buf[i:i+20] for i in range(max(cursor,end-6000),end,100))))
                 cursor=end;next_view=now+.1
             if s and not armed:
-                check(now-start<6,'未收到稳定连续的失能数据，请核对采样与 RTT')
+                if ready_at is not None and now-start>=120:return False
+                check(ready_at is not None or now-start<6,'未收到稳定连续的失能数据，请核对采样与 RTT')
+                if gate and now-last_check<.15:
+                    time.sleep(.002)
+                    continue
+                last_check=now
                 tail=settled(buf,s)
                 if tail is None:
+                    if gate and ready_at is not None:
+                        check(now-ready_at<1,'失能记录中断')
                     time.sleep(.002)
                     continue
                 good,labels=detect(tail,s[4])
-                say('失能连续 400 ms · '+' / '.join(labels))
+                if gate and ready_at is not None:
+                    ready_at=now
+                    if gate.valid!=good:
+                        gate.valid=good
+                        show('channels',labels)
+                        show('ready',good&3)
+                    if not gate.request:continue
+                    check(gate.request==(good&3),'通道状态变化，请重新检测')
+                    check(not stop.is_set(),'已请求停止')
+                else:
+                    say('失能连续 400 ms · '+' / '.join(labels))
                 show('channels',labels)
                 if not calibrate:return
+                if gate and ready_at is None:
+                    ready_at=now
+                    gate.valid=good
+                    show('ready',good&3)
+                    say('检测完成，点击开始校准。120 秒内未启动将恢复原程序。')
+                    continue
                 mask=good&3
                 check(mask,'无可校准主通道，已跳过运动')
-                check(s[2]==s[3]==s[15]==s[19]==0 and s[16:18]==(3,1) and 1100<s[11]<1550 and all(1800<v<2700 for v in s[12:14]),'自检、母线或温度不合格')
+                check(s[2]==s[3]==s[15]==s[19]==0 and s[16:18]==(3,1) and 1100<s[11]<1550 and 816<s[12]<2700 and 827<s[13]<2700,'自检、母线或温度不合格')
                 drops=s[14];armed=ping=now
                 say('开始强拖  ·  '+('A+B' if mask==3 else 'AB'[mask-1]))
+                check(not stop.is_set(),'已请求停止')
                 command(j,mask)
             if armed and not pre and now-armed>20.8:
                 pre=True

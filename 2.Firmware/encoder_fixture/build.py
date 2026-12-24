@@ -35,4 +35,4 @@ with tempfile.TemporaryDirectory() as temp:
  syms=subprocess.check_output(['arm-none-eabi-nm',file.with_suffix('.elf')],text=True)
  addr=next(int(s.split()[0],16) for s in syms.splitlines() if s.endswith(' _SEGGER_RTT'))
  (out/'fixture.bin').write_bytes(image)
- (out/'image.json').write_text(json.dumps(dict(rtt=addr,boot_size=len(boot),sha256=hashlib.sha256(image).hexdigest()),indent=2))
+ (out/'image.json').write_text(json.dumps(dict(id_a=10,rpm=150,gain=['0xA7','0xB4','0x00'],rtt=addr,boot_size=len(boot),sha256=hashlib.sha256(image).hexdigest()),indent=2))

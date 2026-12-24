@@ -1,5 +1,12 @@
 {
-  "rtt": 536889256,
+  "id_a": 10,
+  "rpm": 150,
+  "gain": [
+    "0xA7",
+    "0xB4",
+    "0x00"
+  ],
+  "rtt": 536889196,
   "boot_size": 1911,
-  "sha256": "2b16292f68db59c6158a4633387c20ad58b6cfc3ca3c5a74159ab574703b9bee"
+  "sha256": "e06210284dea9c32290cbe73fa70d54e5e60fe83af93cd2dfd6c761cd2a403e4"
 }

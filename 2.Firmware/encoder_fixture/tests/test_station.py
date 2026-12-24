@@ -11,11 +11,11 @@ import probe as P
 
 def simulation(mask=7):
     t=np.arange(45000)
-    x=t*.600012
+    x=t*.9
     m=np.zeros((len(t),10),dtype='<u2')
     m.view('<u4')[:,0]=t*1000
     m[:,4]=np.round((x*10%360)*65536/360).astype('<u2')
-    m[:,8]=mask;m[21300:,8]|=32;m[25000:,8]|=64;m[:,9]=7000
+    m[:,8]=mask;m[21300:,8]|=32;m[25000:,8]|=64;m[:,9]=10000
     for i,ratio in enumerate([-1,1,-30/(23*30.25)]):
         a=ratio*x+80*i
         amp=np.where(t<25000,6-i*1.7,[.63,.94,2.6][i])
@@ -120,7 +120,14 @@ class Bench(unittest.TestCase):
                     return S.STAT.pack(0x31434645,self.tick*10,state,int(state==3),mask,12,12,50,50,8,8,1320,2010,2120,0,0,3,int(state!=3),0,0)
                 def rtt_write(self,ch,d):sent.append(d[2]);return 4
             with patch('station.time',clock):
-                try:S.stream(RTT(),folder,lambda v:None,threading.Event(),True,lambda k,x:events.append(k))
+                gate=S.StartGate()
+                def show(k,x):
+                    events.append(k)
+                    if k=='ready':
+                        self.assertFalse(sent)
+                        self.assertEqual(x,mask&3)
+                        gate.request=x
+                try:S.stream(RTT(),folder,lambda v:None,threading.Event(),gate if mask!=4 else True,show)
                 except RuntimeError as e:
                     if mask!=4:raise
                     self.assertIn('无可校准',str(e))
@@ -128,5 +135,5 @@ class Bench(unittest.TestCase):
             else:
                 self.assertEqual(sent[0],mask&3)
                 self.assertIn('live',events)
-                self.assertEqual([k for k in events if k!='live'],['channels','pre','done'])
+                self.assertEqual([k for k in events if k!='live'],['channels','ready','channels','pre','done'])
 if __name__=='__main__':unittest.main()

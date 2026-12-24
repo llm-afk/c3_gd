@@ -31,7 +31,7 @@ int main(int argc,char **argv){
     init_xy();selected=mask&3;
     assert(fixture_c==!!(mask&4));
     for(unsigned i=0;i<3;i++)if(mask&(1u<<i)){
-        assert(!regs[i][17]&&!regs[i][22]&&regs[i][13]==(i==2?102:136));
+        assert(regs[i][17]==(i==0?0xA7:i==1?0xB4:0)&&!regs[i][22]&&regs[i][13]==(i==2?102:136));
     }
     enabled=1;unsigned writes[2]={0},ctrl[2]={0};
     for(unsigned t=0;t<2315000;t++){
@@ -51,7 +51,7 @@ int main(int argc,char **argv){
             ack_xy(i,true,res);
         }
         next_xy(0);next_xy(1);
-        uint16_t rot=(uint64_t)t*65536/6000;
+        uint16_t rot=(uint64_t)t*65536/4000;
         if(!qualify_xy(t,fresh,rot,mode==4?0:(uint16_t)-rot))break;
         if(after_xy && t>after_xy+POST)break;
     }

@@ -60,7 +60,7 @@ enum { ARM_KEY=0x41524d31, START_KEY=0x46574431 };
 #ifdef GD_ENC_HOLD
 static unsigned settings[4]={0,0,ENC_TRIP_MA,ENC_HOLD_MS};
 #else
-static unsigned settings[4]={7000,16667,50000,221000};
+static unsigned settings[4]={10000,25000,50000,221000};
 #endif
 #define TRACE_SCALE 100
 #else
@@ -147,7 +147,7 @@ static bool configured(void)
 #endif
 #endif
 #ifdef GD_ID_DRAG
-        axis_current_cfg.id_bw_hz==200.f && axis_current_cfg.iq_bw_hz==200.f && settings[0]==7000 && settings[1]==16667 && settings[2]==50000 && settings[3]==221000u && selected && !cal[1][4] && !cal[0][4] &&
+        axis_current_cfg.id_bw_hz==200.f && axis_current_cfg.iq_bw_hz==200.f && settings[0]==10000 && settings[1]==25000 && settings[2]==50000 && settings[3]==221000u && selected && !cal[1][4] && !cal[0][4] &&
 #endif
         settings[2] <= 1000.f*axis_current_cfg.current_limit_a &&
         settings[2] < 1000.f*axis_cfg.hw_overcurrent_a;
@@ -228,7 +228,7 @@ bool gd_sweep_write(unsigned index, uint32_t value)
 #ifdef GD_ENC_HOLD
     static const unsigned max[]={ENC_ID_MA,0,0,0};
 #else
-    static const unsigned max[]={7000,16667,50000,221000};
+    static const unsigned max[]={10000,25000,50000,221000};
 #endif
 #elif defined(GD_PLANE_TEST)
     static const unsigned max[]={700,1000,10000,20000};

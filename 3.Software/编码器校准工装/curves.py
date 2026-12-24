@@ -48,11 +48,11 @@ def draw(pair,path):
         ax.set_xticks(range(0,361,45));ax.set_xlim(0,360)
         if not group:ax.text(.5,.45,'等待有效数据' if group is None else ('校准未成功' if group is False else '没有可评估的完整周期'),ha='center',transform=ax.transAxes,color='#8295a4')
         else:
-            for i,(y,peak) in group.items():ax.plot(np.arange(360)+.5,y,color=COLORS[i],lw=1.6,label=f'{"ABC"[i]}   峰值 {peak:.2f}°'+('  大步变' if i in getattr(group,'warnings',()) else ''))
+            for i,(y,peak) in group.items():ax.plot(np.arange(360)+.5,y,color=COLORS[i],lw=1.6,label=f'{"ABC"[i]}   峰值 {peak:.2f}°')
             ax.legend(loc='lower right',bbox_to_anchor=(1,1),ncol=3,frameon=False,fontsize=8)
     axs[1].set_xlabel('各编码器参考单圈角度 (°)')
     fig.subplots_adjust(left=.084,right=.975,bottom=.20,top=.89,hspace=.55)
-    fig.text(.085,.028,'7 A   /   100 rpm     曲线按 1° 分箱平均，峰值取原始残差绝对值。参考为强拖指令折算，含跟转与传动误差。',fontsize=9,color='#4e6474')
+    fig.text(.085,.028,'10 A   /   150 rpm     曲线按 1° 分箱平均，峰值取原始残差绝对值。参考为强拖指令折算，含跟转与传动误差。',fontsize=9,color='#4e6474')
     if path:
         fig.savefig(path/'compare.png',dpi=155)
         heads=['angle_deg'];columns=[np.arange(360)+.5]

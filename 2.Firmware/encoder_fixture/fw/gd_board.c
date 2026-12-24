@@ -847,7 +847,9 @@ void TIMER0_Channel_IRQHandler(void)
 #ifdef GD_DUAL_BENCH
     capture_pair();
 #endif
-    if(gd_sweep_active() && (analog[4]<=462 || analog[4]>=2700))shut_down(AXIS_FAULT_CONFIG);
+    // 10k dividers, B3950 motor and B3900 board. Round the 80 C boundary toward earlier shutdown.
+    if(gd_sweep_active() && (analog[4]<=462 || analog[4]>=2700 ||
+        analog[5]<=473 || analog[5]>=2700))shut_down(AXIS_FAULT_CONFIG);
     axis_fast_loop();
 #ifdef GD_ENC_HOLD
     capture_enc_hold();
