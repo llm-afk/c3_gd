@@ -2,7 +2,7 @@
 #define AXIS_TIMING_H
 
 #ifdef C3_GD
-#define AXIS_FAST_HZ 15000u
+#define AXIS_FAST_HZ 10000u
 #else
 #define AXIS_FAST_HZ 20000u
 #endif

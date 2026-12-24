@@ -1,4 +1,5 @@
 #include "axis_offline_ident.h"
+#include "axis_timing.h"
 #include "axis_resistance.h"
 #include "axis_current_loop.h"
 #include <assert.h>
@@ -20,7 +21,7 @@ static float noise(void) {
 
 // Synthetic current-loop response, independent voltage equation and mechanical drag.
 static void offline(model_t m, float *peak) {
-    const float dt = .00005f;
+    const float dt = AXIS_FAST_DT;
     axis_offline_ident_cfg.current_limit_a = m.amp;
     axis_offline_ident_cmd.run = true;
     axis_offline_ident_init();
@@ -70,7 +71,7 @@ static float online(model_t m, float w, int sign, int variant) {
     return 100*fabsf(axis_resistance_output.effective_ohm/(m.r*1.22f)-1);
 }
 
-// Exercise the same 20 kHz accumulator as the ISR. A single 1 kHz snapshot
+// Exercise the same fast-loop accumulator as the ISR. A single 1 kHz snapshot
 // aliases this synchronous ripple into a current-dependent voltage bias.
 static void integrated(model_t m, float w, int sign, bool jump) {
     axis_resistance_motor_t motor={.001f,m.r,m.ld,m.lq,1.04f*m.flux,m.pairs};
@@ -83,11 +84,11 @@ static void integrated(model_t m, float w, int sign, bool jump) {
         float ref=sign*m.amp*(high ? 1.2f : .45f);
         float speed=w+((jump && high) ? 15 : 0);
         axis_resistance_fb_t fb={.observe=true,.iq_ref_a=ref,.omega_e_rad_s=speed};
-        for(unsigned k=0;k<20;k++) {
-            float ripple=cosf(k * AXIS_TWO_PI_F / 20);
+        for(unsigned k=0;k<AXIS_FAST_HZ/AXIS_SLOW_HZ;k++) {
+            float ripple=cosf(k * AXIS_TWO_PI_F / (AXIS_FAST_HZ/AXIS_SLOW_HZ));
             float now=ref + .03f*ripple;
             float id=.1f*ripple;
-            float v=m.r*1.22f*(now+last)*.5f + m.lq*(now-last)*20000 +
+            float v=m.r*1.22f*(now+last)*.5f + m.lq*(now-last)*AXIS_FAST_HZ +
                 speed*(m.flux+m.ld*id) + sign*.16f + ref*.01f*ripple;
             axis_resistance_accumulate(&fb.interval,last,now,v,speed,motor.flux_wb+m.ld*id);
             last=now;
@@ -138,7 +139,7 @@ static void closed_loop(model_t m) {
         axis_pwm_duty_t p=axis_current_output;
         float u=16*(2*p.duty_a-p.duty_b-p.duty_c);
         float v=48*(p.duty_b-p.duty_c)*AXIS_INV_SQRT3_F;
-        const float h=.00005f/16;
+        const float h=AXIS_FAST_DT/16;
         for(int k=0;k<16;k++) {
             float ud=u*cosf(theta)+v*sinf(theta);
             float uq=v*cosf(theta)-u*sinf(theta);
@@ -185,7 +186,7 @@ int main(void) {
         integrated(models[m],sign*800,sign,false);
         integrated(models[m],sign*30,sign,true);
     }
-    puts("PASS 20 kHz synchronous ripple rejection and speed mismatch rejection");
+    puts("PASS fast-loop synchronous ripple rejection and speed mismatch rejection");
     for(unsigned m=0;m<4;m++) closed_loop(models[m]);
     fflush(stdout);
     assert(total==112 && worst<2);

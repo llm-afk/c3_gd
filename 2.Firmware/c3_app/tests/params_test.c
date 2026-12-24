@@ -37,9 +37,19 @@ static void checkpoint(void)
     if (capture) CHECK(fwrite(memory,1,PARAMS_SIZE,capture)==PARAMS_SIZE);
 }
 static bool enabled, inject_request;
+#ifdef GD_SWEEP
+static float injected_a,temp=30;
+static bool changed_pwm;
+static void read_enc(axis_encoder_fb_t *f) { *f=(axis_encoder_fb_t){0}; }
+static void read_current(axis_phase_current_t *i) { *i=(axis_phase_current_t){.ia=injected_a}; }
+static float sweep_temp(void) { return temp; }
+static void duty(const axis_pwm_duty_t *x) { if (enabled && fabsf(x->duty_a-.5f)>.0001f) changed_pwm=true; }
+#endif
 static jmp_buf resume;
-static void read_enc(axis_encoder_fb_t *f) { *f = (axis_encoder_fb_t){101,201,true,true}; }
+#ifndef GD_SWEEP
+static void read_enc(axis_encoder_fb_t *f) { *f = (axis_encoder_fb_t){.pri_raw=101,.sec_raw=201,.pri_valid=true,.sec_valid=true}; }
 static void read_current(axis_phase_current_t *i) { *i = (axis_phase_current_t){0}; }
+#endif
 static bool pwm(void) { return enabled; }
 static void output(bool on)
 {
@@ -50,10 +60,16 @@ static void output(bool on)
     enabled = on;
 }
 static float sensor(void) { return 30; }
+#ifndef GD_SWEEP
 static void duty(const axis_pwm_duty_t *x) { (void)x; }
+#endif
 static axis_fault_t platform_trip;
 static axis_fault_t trip(void) { return platform_trip; }
+#ifdef GD_SWEEP
+const axis_ops_t axis_ops = {read_enc, read_current, sensor, sweep_temp, sensor, pwm, output, duty, trip};
+#else
 const axis_ops_t axis_ops = {read_enc, read_current, sensor, sensor, sensor, pwm, output, duty, trip};
+#endif
 
 static unsigned local(long addr, size_t n)
 {
@@ -288,7 +304,7 @@ static void zero_test(void)
     CHECK(od_write(OD_SAVE,value,1)==CS_W_ACK);
     ticks(10,false);
     CHECK(sys_fb.op[OP_SAVE]==1 && writes==before);
-    CHECK(command(SYS_ENABLE)==CS_ERR);
+    CHECK(command(SYS_ENABLE)==CS_W_ACK);
     ticks(3,false);
     CHECK(!enabled);
     service();
@@ -359,7 +375,7 @@ static void update_test(unsigned size)
     command(SYS_DISABLE);
     service();
     transfer(UPDATE_BEGIN,size,NULL,true,0);
-    CHECK(sys_params_busy() && !sys_save_request() && !sys_request(SYS_ENABLE));
+    CHECK(sys_params_busy() && !sys_save_request() && !sys_action_ready(SYS_ENABLE));
     CHECK(!sys_params_request_all() && !sys_update_submit(UPDATE_COMMIT,crc,NULL));
     CHECK(!sys_update_submit(UPDATE_BLOCK,1,image));
     command(SYS_ENABLE);
@@ -400,7 +416,7 @@ static void update_test(unsigned size)
         CHECK(c3_request_valid(update_port.request)==(bool)good);
         if (!good) for (unsigned i=0;i<250;++i) CHECK(!sys_update_restart_due());
     }
-    CHECK(sys_update_state()==UPDATE_RESTART && !sys_save_request() && !sys_request(SYS_ENABLE));
+    CHECK(sys_update_state()==UPDATE_RESTART && !sys_save_request() && !sys_action_ready(SYS_ENABLE));
     CHECK(c3_image_valid(update_port.stage,update_port.request) && !enabled);
     for (unsigned i=0;i<199;++i) CHECK(!sys_update_restart_due());
     CHECK(sys_update_restart_due());
@@ -419,9 +435,11 @@ static void configure_encoder(unsigned version)
 }
 
 #ifdef C3_GD
-volatile uint32_t gd_diag[19], gd_stage;
-#define TEST_BREAK_A 90
-#define TEST_LIMIT_A 60
+#include "kth_window.h"
+volatile kth_window_t gd_kth_window;
+volatile uint32_t gd_diag[19], gd_stage, gd_gate_failure;
+#define TEST_BREAK_A 105
+#define TEST_LIMIT_A 100
 #else
 #define TEST_BREAK_A 125
 #define TEST_LIMIT_A 100
@@ -434,6 +452,7 @@ static void capture_saves(const char *path)
     configure_encoder(21);
     node_id=17;
     axis_cfg.hw_overcurrent_a=TEST_BREAK_A;
+    axis_current_cfg.current_limit_a=TEST_LIMIT_A;
     ticks(230,true);
     CHECK(sys_params_request_all());
     service();
@@ -479,9 +498,15 @@ static void reboot_snapshot(const char *path)
     FILE *f=fopen(path,"rb");
     CHECK(f && fread(memory,1,PARAMS_SIZE,f)==PARAMS_SIZE);
     fclose(f);
+#ifdef C3_GD
+    // Poison RAM before restore so factory defaults cannot hide a missed load.
+    axis_cfg.hw_overcurrent_a=0;
+    axis_current_cfg.current_limit_a=0;
+#endif
     sys_fb.calibrated = sys_params_load();
     CHECK(sys_params_status.loaded==(1u<<PARAM_COUNT)-1 && !sys_params_status.failed);
     CHECK(node_id==17 && axis_cfg.hw_overcurrent_a==TEST_BREAK_A);
+    CHECK(axis_current_cfg.current_limit_a==TEST_LIMIT_A && axis_config_valid());
     const axis_encoder_cfg_t saved=axis_encoder_cfg;
     CHECK(saved.pri_zero>=21 && saved.pri_zero<=23);
     // 每个键只能是完整旧值或完整新值，不承诺不同键属于同一次提交。
@@ -608,7 +633,7 @@ static void parameter_test(const char *path, bool reboot)
     if (!reboot) {
         write_field(0x2205,0,false);
         write_field(0x2205,-1,true);
-        CHECK(sys_fields_pending() && axis_cfg.mit_limit_nm>0 && !sys_request(SYS_ENABLE));
+        CHECK(sys_fields_pending() && axis_cfg.mit_limit_nm>0 && !sys_action_ready(SYS_ENABLE));
         write_field(0x2205,axis_cfg.mit_limit_nm,true);
         CHECK(!sys_fields_pending());
         CHECK(od_write(0x2206,(uint8_t[]){1},1)==CS_W_ACK);
@@ -696,6 +721,15 @@ static void parameter_test(const char *path, bool reboot)
 
 int main(int argc, char **argv)
 {
+#ifdef C3_GD
+    CHECK(axis_current_cfg.current_limit_a==100 && axis_cfg.hw_overcurrent_a==105);
+    CHECK(axis_offline_ident_cfg.current_limit_a==8 && axis_config_valid());
+    axis_cfg.hw_overcurrent_a=100;
+    CHECK(!axis_config_valid());
+    axis_cfg.hw_overcurrent_a=106;
+    CHECK(!axis_config_valid());
+    axis_cfg.hw_overcurrent_a=105;
+#endif
     CHECK(argc==3);
     const uint32_t all = (1u<<PARAM_COUNT)-1;
     if (!strcmp(argv[1],"save-fence")) {
@@ -784,7 +818,7 @@ int main(int argc, char **argv)
         }
         check_field(0x2201,1.25f);
         CHECK(sys_fields_pending() && axis_config_valid() && !enabled);
-        CHECK((sys_errors().active & AXIS_FAULT_BIT(AXIS_FAULT_CONFIG)) && !sys_request(SYS_CALIBRATE));
+        CHECK((sys_errors().active & AXIS_FAULT_BIT(AXIS_FAULT_CONFIG)) && !sys_action_ready(SYS_CALIBRATE));
         write_field(0x2201,.8f,true);
         CHECK(!sys_fields_pending() && axis_current_cfg.modulation==.8f);
         CHECK(!(sys_errors().active & AXIS_FAULT_BIT(AXIS_FAULT_CONFIG)));
@@ -900,7 +934,12 @@ int main(int argc, char **argv)
         CHECK(axis_encoder_cfg.table.length==64 && axis_encoder_cfg.table.origin==65500);
         for(int j=0;j<64;j++) CHECK(axis_encoder_cfg.table.error_q6[j]==(j-32)*113);
         CHECK(axis_current_cfg.current_limit_a==TEST_LIMIT_A && axis_current_cfg.modulation==.9f);
+#ifdef C3_GD
+        CHECK(axis_encoder_calib_cfg.align_current_a==20 && axis_offline_ident_cfg.excitation_hz==AXIS_FAST_HZ/20.f);
+        CHECK(axis_offline_ident_cfg.current_limit_a==8);
+#else
         CHECK(axis_encoder_calib_cfg.align_current_a==4 && axis_offline_ident_cfg.excitation_hz==500);
+#endif
         CHECK(axis_torque_from_iq(10)==27 && axis_torque_to_iq(27,20)==10);
         CHECK(axis_resistance_cfg.min_step_a==5 && axis_protection_cfg.motor_trip_c==80);
         CHECK(node_id==17 && axis_cmd.state==AXIS_INIT && axis_config_valid());
@@ -922,8 +961,10 @@ int main(int argc, char **argv)
     axis_cfg.hw_overcurrent_a=TEST_BREAK_A;
     axis_current_cfg.current_limit_a=TEST_LIMIT_A;
     axis_current_cfg.modulation=.9f;
+#ifndef C3_GD
     axis_encoder_calib_cfg.align_current_a=4;
     axis_offline_ident_cfg.excitation_hz=500;
+#endif
     axis_resistance_cfg.min_step_a=5;
     axis_protection_cfg.motor_trip_c=80;
     axis_torque_cfg.points[1].torque_nm=27;
@@ -949,7 +990,7 @@ int main(int argc, char **argv)
     ticks(10, false);
     CHECK(!enabled && sys_params_write_allowed() && writes==before);
     CHECK(!sys_params_request_save(PARAM_ENCODER));
-    CHECK(!sys_request(SYS_ENABLE));
+    CHECK(!sys_action_ready(SYS_ENABLE));
     axis_cmd.state=AXIS_MIT; // simulate a rogue writer while the worker is delayed
     ticks(4, false);
     CHECK(!enabled);

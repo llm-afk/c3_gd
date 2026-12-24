@@ -9,6 +9,7 @@ static uint32_t frame(unsigned angle)
         if (rem & (256u<<bit)) rem ^= 0x107u<<bit;
     return (angle<<8) | (rem^0x55u);
 }
+static unsigned stale;
 static unsigned ticks, bad, unlocked, regs[256];
 uint32_t kth_cycles(void) { return ++ticks; }
 bool kth_transfer(unsigned ch, uint32_t tx, uint32_t *rx)
@@ -22,7 +23,7 @@ bool kth_transfer(unsigned ch, uint32_t tx, uint32_t *rx)
     }
     if (tx==0x20240101) unlocked=1;
     else if (tx==0x20241231) unlocked=0;
-    else if (tx>>24==0x11) *rx=frame(regs[reg]);
+    else if (tx>>24==0x11) { *rx=frame(regs[reg]); if (stale) { stale--; *rx |= 1u<<24; } }
     else {
         assert(unlocked && tx>>24==0x33);
         if (bad) return false;
@@ -41,7 +42,13 @@ int main(void)
     }
     uint8_t actual;
     regs[0x19]=KTH_YZ;
+    stale=4;
+    assert(kth_setup_axis(KTH_B,0,&actual)==KTH_HEADER && stale==1 && actual==0xff);
+    assert(kth_setup_axis(KTH_B,0,&actual)==KTH_OK && !stale && actual==KTH_YZ);
     assert(kth_setup_axis(KTH_A,0,&actual)==KTH_OK && actual==KTH_YZ && !unlocked);
+    regs[0x0d]=0x45; regs[6]=3; regs[7]=0x81;
+    assert(kth_setup_axis(KTH_B,GD_KTH_B_AXIS,&actual)==KTH_OK && actual==KTH_4Z && !unlocked);
+    assert(regs[0x0d]==0x66 && regs[6]==0 && regs[7]==0x80);
     assert(kth_setup_axis(KTH_B,KTH_XZ,&actual)==KTH_OK && actual==KTH_XZ && !unlocked);
     assert(kth_setup_axis(KTH_C,KTH_4Z,&actual)==KTH_OK && actual==KTH_4Z && !unlocked);
     bad=1;

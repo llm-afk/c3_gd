@@ -77,6 +77,18 @@ static bool word(uint8_t *data, uint32_t value)
     return true;
 }
 
+#ifdef GD_CONSOLE
+static bool joint_status(uint8_t *d) {
+    const axis_encoder_fb_t *e=&axis_fb.encoder;
+    return word(d,(e->pair.fresh&3u) | (e->pair.secondary_fresh?4u:0u) |
+        (e->sec_valid?8u:0u) | (e->pri_valid?16u:0u));
+}
+static bool joint_ab(uint8_t *d) {
+    return word(d,axis_fb.encoder.pair.a | ((uint32_t)axis_fb.encoder.pair.b<<16));
+}
+static bool joint_c(uint8_t *d) { return word(d,axis_fb.encoder.sec_raw); }
+#endif
+static bool receipt_read(uint8_t *d) { return word(d, sys_action_receipt()); }
 static bool fault(uint8_t *d) { return word(d, sys_errors().primary); }
 static bool active(uint8_t *d) { return word(d, sys_errors().active); }
 static bool latched(uint8_t *d) { return word(d, sys_errors().latched); }
@@ -143,6 +155,12 @@ const OD_entry_t ODList[] = {
     {0x211B,       4, ATTR_RAM | ATTR_R,      &sys_fb.identified.flux_wb,                 NULL},
     {0x211C,       4, ATTR_RAM | ATTR_R,      &sys_fb.calibration_result,                 NULL},
     {0x211D,       4, ATTR_RAM | ATTR_R,      &sys_fb.zero_result,                        NULL},
+    {0x211E,       4, ATTR_RAM | ATTR_R,      NULL,                                       receipt_read},
+#ifdef GD_CONSOLE
+    {0x211F, 4, ATTR_RAM | ATTR_R, NULL, joint_status},
+    {0x2120, 4, ATTR_RAM | ATTR_R, NULL, joint_ab},
+    {0x2121, 4, ATTR_RAM | ATTR_R, NULL, joint_c},
+#endif
     {0x2200,       4, ATTR_PARAM | ATTR_RW,   &axis_current_cfg.current_limit_a,          NULL},
     {0x2201,       4, ATTR_PARAM | ATTR_RW,   &axis_current_cfg.modulation,               NULL},
     {0x2202,       4, ATTR_PARAM | ATTR_RW,   &axis_current_cfg.id_bw_hz,                 NULL},

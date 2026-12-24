@@ -138,7 +138,7 @@ static void check_dual_ntc(void)
         sim_step(250);
         const uint32_t remaining=AXIS_FAULT_BIT(motor_first ? AXIS_FAULT_DRIVER_TEMP : AXIS_FAULT_TEMPERATURE);
         CHECK(axis_fb.fault_active==remaining && axis_fb.fault_latched==AXIS_NTC_TRIP_MASK);
-        CHECK(!enabled && !sys_request(SYS_ENABLE) && !sys_request(SYS_CLEAR));
+        CHECK(!enabled && !sys_action_ready(SYS_ENABLE) && !sys_action_ready(SYS_CLEAR));
         uint8_t snapshot[OD_STATUS_BYTES];
         od_pack_status(snapshot);
         CHECK(!snapshot[7] && !memcmp(snapshot+20,&remaining,4) && !memcmp(snapshot+24,&errors,4));
@@ -176,12 +176,12 @@ static void check_winding_trip(bool hold)
 #if AXIS_WINDING_TRIP_ENABLED
     const uint32_t bit=AXIS_FAULT_BIT(AXIS_FAULT_WINDING_TEMP);
     CHECK(!enabled && axis_fb.fault_latched==bit && axis_fb.winding.winding_c>=150);
-    CHECK(!sys_request(SYS_CLEAR) && !sys_request(SYS_ENABLE));
+    CHECK(!sys_action_ready(SYS_CLEAR) && !sys_action_ready(SYS_ENABLE));
     send_action(0);
     CHECK(!memcmp(reply+16,&bit,4));
     sim_step(5250);
     CHECK(!enabled && !axis_fb.winding.valid && !axis_fb.fault_active);
-    CHECK(axis_fb.fault_latched==bit && !sys_request(SYS_ENABLE));
+    CHECK(axis_fb.fault_latched==bit && !sys_action_ready(SYS_ENABLE));
 #else
     CHECK(enabled && !axis_fb.fault_active && !axis_fb.fault_latched);
     printf("PASS locked plant hold=%d: %.2f C estimate, no winding trip\n", hold, axis_fb.winding.winding_c);
@@ -242,7 +242,8 @@ static void check_dictionary(void)
     uint8_t legacy[8]={0x40,0,0x20,0,0xff,0xff,0xff,0xff};
     od_exchange(legacy);
     CHECK(!memcmp(legacy,(uint8_t[]){0x4b,0,0x20,0,0,0,0,0},8));
-    CHECK(ODObjsCount==66 && configs==38 && sys_field_count==47);
+    printf("OD %u cfg %u fields %u\n",(unsigned)ODObjsCount,configs,(unsigned)sys_field_count);
+    CHECK(ODObjsCount==67 && configs==38 && sys_field_count==47);
     for (size_t i=0; i<sys_field_count; ++i) {
         const sys_field_t *f=&sys_fields[i];
         for (size_t j=0; j<i; ++j) {
@@ -304,7 +305,11 @@ static void test_motion_exchange(void)
     memset(target, 0, sizeof target);
     CHECK(sim_frame(0x101, target, 16, result) == 20);
     CHECK(!memcmp(&axis_cmd.mit, &previous, sizeof previous));
-    CHECK(!sys_request(SYS_ENABLE));
+    CHECK(sys_request(SYS_ENABLE));
+    CHECK((sys_action_receipt()&65535)==(OP_QUEUED<<8|SYS_ENABLE));
+    sim_step(2);
+    CHECK((sys_action_receipt()&65535)==(OP_REJECTED<<8|SYS_ENABLE));
+    CHECK(!enabled && axis_idle(&axis_fb));
     bool ok;
     uint32_t offset;
     sys_update_work(true);
@@ -343,13 +348,13 @@ int main(void)
     sim_step(5);
     CHECK(test_word() & 8u);
     CHECK(led == SYS_LED_ERR && sys_fault_status.trips == previous_trips);
-    CHECK(!sys_request(SYS_ENABLE) && !sys_request(SYS_IDENTIFY) && !sys_request(SYS_ZERO));
-    CHECK(!sys_request(SYS_CLEAR));
+    CHECK(!sys_action_ready(SYS_ENABLE) && !sys_action_ready(SYS_IDENTIFY) && !sys_action_ready(SYS_ZERO));
+    CHECK(!sys_action_ready(SYS_CLEAR));
     CHECK(sim_frame(0x101,data,16,reply)==20);
     CHECK(!reply[16] && reply[17]==0x10 && !reply[18] && !reply[19]);
     sys_params_status.failed=1;
     CHECK(sys_error_bits(sys_errors())==AXIS_FAULT_BIT(AXIS_FAULT_UNCALIBRATED));
-    CHECK(!sys_request(SYS_ENABLE));
+    CHECK(!sys_action_ready(SYS_ENABLE));
     send_action(SYS_CALIBRATE);
     sim_step(5);
     sys_params_status.failed=0;
@@ -477,14 +482,14 @@ int main(void)
     send_action(0);
     CHECK(!enabled && axis_fb.fault==AXIS_FAULT_ENCODER);
     CHECK(axis_fb.state==AXIS_IDLE && axis_fb.fault_latched && !axis_idle(&axis_fb));
-    CHECK(!sys_request(SYS_ENABLE) && !sys_request(SYS_CALIBRATE) && !sys_request(SYS_CLEAR));
+    CHECK(!sys_action_ready(SYS_ENABLE) && !sys_action_ready(SYS_CALIBRATE) && !sys_action_ready(SYS_CLEAR));
     CHECK(!sys_save_request() && sys_update_permitted());
     CHECK((test_word() & 8u) && sys_fb.phase==SYS_FAULT);
     CHECK(sim_frame(0x101,data,16,reply)==20);
     CHECK(OD_read(0x2504,apply)==CS_R_ACK_4 && apply[0]==AXIS_FAULT_BIT(AXIS_FAULT_ENCODER));
     bad_encoder=false;
     send_action(0);
-    CHECK(!axis_fb.fault_active && axis_fb.fault_latched && !sys_request(SYS_ENABLE));
+    CHECK(!axis_fb.fault_active && axis_fb.fault_latched && !sys_action_ready(SYS_ENABLE));
     CHECK(OD_read(0x2505,apply)==CS_R_ACK_4 && apply[0]==AXIS_FAULT_BIT(AXIS_FAULT_ENCODER));
     send_action(SYS_CLEAR);
     sim_step(230);
@@ -507,7 +512,7 @@ int main(void)
     axis_encoder_calib_cfg.settle_s=.0768f;
     CHECK(axis_encoder_calib_valid(&axis_encoder_calib_cfg));
     axis_encoder_calib_cfg.settle_s=settle;
-    CHECK(!sys_request(SYS_IDENTIFY) && !sys_request(SYS_ENABLE));
+    CHECK(!sys_action_ready(SYS_IDENTIFY) && !sys_action_ready(SYS_ENABLE));
     sys_fb.calibrated=true; // separate identification fixture
     const float excitation=axis_offline_ident_cfg.excitation_hz;
     axis_offline_ident_cfg.excitation_hz=20;
@@ -529,7 +534,7 @@ int main(void)
         sim_step(16);
         CHECK(!enabled && axis_fb.task_status==AXIS_TASK_INTERRUPTED);
         if (task==SYS_CALIBRATE) {
-            CHECK(!sys_request(SYS_ENABLE));
+            CHECK(!sys_action_ready(SYS_ENABLE));
             send_action(SYS_CALIBRATE);
             sim_step(16000);
             CHECK(sys_fb.calibrated);
@@ -550,7 +555,7 @@ int main(void)
     CHECK(axis_fb.motor_c==temp && axis_fb.driver_c==axis_protection_cfg.driver_trip_c);
     driver_delta=71-temp;
     sim_step(150);
-    CHECK(axis_fb.fault_latched && !enabled && !sys_request(SYS_CLEAR));
+    CHECK(axis_fb.fault_latched && !enabled && !sys_action_ready(SYS_CLEAR));
     driver_delta=0;
     sim_step(230);
     CHECK(axis_idle(&axis_fb) && !enabled && sys_fb.phase==SYS_READY);
@@ -562,10 +567,10 @@ int main(void)
     CHECK(axis_protection_cfg.vbus_low_v==20 && axis_protection_cfg.vbus_high_v==70);
     bus=0;
     send_action(0);
-    CHECK(!enabled && axis_fb.fault==AXIS_FAULT_VBUS);
+    CHECK(!enabled && axis_fb.fault==AXIS_FAULT_UNDERVOLTAGE);
     bus=30;
     sim_step(150);
-    CHECK(axis_fb.fault_latched && !sys_request(SYS_ENABLE));
+    CHECK(axis_fb.fault_latched && !sys_action_ready(SYS_ENABLE));
     send_action(SYS_CLEAR);
     CHECK(axis_fb.state==AXIS_INIT && !enabled);
     sim_step(230);
@@ -583,12 +588,12 @@ int main(void)
     sys_fb.calibrated=false;
     sys_can_tick(1001);
     sim_step(5);
-    CHECK(sys_error_bits(sys_errors())==(uncal|link) && !sys_request(SYS_CALIBRATE));
+    CHECK(sys_error_bits(sys_errors())==(uncal|link) && !sys_action_ready(SYS_CALIBRATE));
     CHECK(sys_fault_status.trips==trips_before+1 && sys_fault_status.last_errors==(uncal|link));
     sys_can_rx_isr(1002);
     sim_step(5);
     CHECK(sys_error_bits(sys_errors())==uncal && sys_fault_status.severity==SYS_UNCALIBRATED);
-    CHECK(!sys_request(SYS_ENABLE) && sys_request(SYS_CALIBRATE));
+    CHECK(!sys_action_ready(SYS_ENABLE) && sys_request(SYS_CALIBRATE));
     sim_step(10);
     CHECK(enabled);
     sys_can_tick(2003);

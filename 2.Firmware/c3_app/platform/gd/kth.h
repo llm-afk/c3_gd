@@ -2,9 +2,13 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+// Temporary B/C acquisition. Keep the A slot and ABI for dual calibration.
+#ifndef GD_KTH_ENABLE_A
+#define GD_KTH_ENABLE_A 0
+#endif
 enum { KTH_A, KTH_B, KTH_C, KTH_COUNT };
 enum { KTH_YZ = 3, KTH_XZ = 5, KTH_XY = 6, KTH_4Z = 8 };
-typedef enum { KTH_OK, KTH_TIMEOUT, KTH_HEADER, KTH_CRC, KTH_VERIFY } kth_status_t;
+typedef enum { KTH_OK, KTH_TIMEOUT, KTH_HEADER, KTH_CRC, KTH_VERIFY, KTH_DISABLED } kth_status_t;
 
 typedef struct {
     uint32_t good, timeout, header_errors, crc_errors;
@@ -15,7 +19,7 @@ typedef struct {
 
 typedef struct {
     uint32_t sequence;
-    uint8_t valid;
+    uint8_t valid, usable; // fresh vs fresh or held for just one period
     kth_channel_t channel[KTH_COUNT];
 } kth_sample_t;
 
@@ -30,13 +34,14 @@ kth_status_t kth_configure(unsigned ch, uint8_t axis);
 #define GD_KTH_A_AXIS 0
 #endif
 #ifndef GD_KTH_B_AXIS
-#define GD_KTH_B_AXIS 0
+#define GD_KTH_B_AXIS KTH_4Z
 #endif
 kth_status_t kth_setup_axis(unsigned i, uint8_t plane, uint8_t *actual);
-void kth_decode(kth_sample_t *s, const volatile uint16_t words[][2], const uint32_t *start);
+void kth_decode(kth_sample_t *s, const volatile uint16_t words[][2], const uint32_t *start, unsigned received);
 void kth_dma_init(void);
-void kth_dma_start(void);
+void kth_dma_take(kth_sample_t *sample);
 void kth_dma_abort(void);
-void kth_dma_publish(kth_sample_t *sample);
-void gd_encoder_done(bool ok);
 void kth_bus_init(void);
+#ifdef GD_KTH_RTT
+bool kth_read_bc_parallel(uint32_t *b,uint32_t *c);
+#endif

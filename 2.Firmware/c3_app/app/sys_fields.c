@@ -68,15 +68,20 @@ const sys_field_t sys_fields[] = {
     {"pp",    &axis_encoder_cfg.pole_pairs,               2, PARAM_ENCODER,        SYS_FIELD_POLES,     NULL},
     {"gear",  &axis_encoder_cfg.gear_ratio,               4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
     {"pll",   &axis_encoder_cfg.pll_bw_hz,                4, PARAM_ENCODER,        SYS_FIELD_PLL,       valid_float},
-    {"pt",    &axis_encoder_cfg.pri_teeth,                2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
-    {"st",    &axis_encoder_cfg.sec_teeth,                2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
-    {"pr",    &axis_encoder_cfg.pri_reverse,              1, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_bool},
-    {"sr",    &axis_encoder_cfg.sec_reverse,              1, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_bool},
-    {"pz",    &axis_encoder_cfg.pri_zero,                 2, PARAM_ENCODER,        SYS_FIELD_ZERO,      NULL},
-    {"sz",    &axis_encoder_cfg.sec_zero,                 2, PARAM_ENCODER,        SYS_FIELD_ZERO,      NULL},
-    {"ez",    &axis_encoder_cfg.electrical_zero,          2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
-    {"sin2",  &axis_encoder_cfg.sin2_counts,              4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
-    {"cos2",  &axis_encoder_cfg.cos2_counts,              4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
+#ifdef GD_CONSOLE
+#define JOINT_KEY(k) "j" k
+#else
+#define JOINT_KEY(k) k
+#endif
+    {JOINT_KEY("pt"),    &axis_encoder_cfg.pri_teeth,                2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
+    {JOINT_KEY("st"),    &axis_encoder_cfg.sec_teeth,                2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
+    {JOINT_KEY("pr"),    &axis_encoder_cfg.pri_reverse,              1, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_bool},
+    {JOINT_KEY("sr"),    &axis_encoder_cfg.sec_reverse,              1, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_bool},
+    {JOINT_KEY("pz"),    &axis_encoder_cfg.pri_zero,                 2, PARAM_ENCODER,        SYS_FIELD_ZERO,      NULL},
+    {JOINT_KEY("sz"),    &axis_encoder_cfg.sec_zero,                 2, PARAM_ENCODER,        SYS_FIELD_ZERO,      NULL},
+    {JOINT_KEY("ez"),    &axis_encoder_cfg.electrical_zero,          2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
+    {JOINT_KEY("sin2"),  &axis_encoder_cfg.sin2_counts,              4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
+    {JOINT_KEY("cos2"),  &axis_encoder_cfg.cos2_counts,              4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
     {"rmin",  &axis_resistance_cfg.min_current_a,         4, PARAM_RESISTANCE,     SYS_FIELD_MODEL,     valid_float},
     {"rstep", &axis_resistance_cfg.min_step_a,            4, PARAM_RESISTANCE,     SYS_FIELD_MODEL,     valid_float},
     {"rref",  &axis_resistance_cfg.winding_ref_ohm,       4, PARAM_RESISTANCE,     SYS_FIELD_MODEL,     valid_float},
@@ -92,7 +97,7 @@ const sys_field_t sys_fields[] = {
     {"ld",    &axis_current_cfg.ld_h,                     4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
     {"lq",    &axis_current_cfg.lq_h,                     4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
     {"flux",  &axis_current_cfg.flux_wb,                  4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
-    {"et",    &axis_encoder_cfg.table, sizeof(axis_encoder_cfg.table), PARAM_ENCODER, SYS_FIELD_GEOMETRY, NULL},
+    {JOINT_KEY("et"), &axis_encoder_cfg.table, sizeof(axis_encoder_cfg.table), PARAM_ENCODER, SYS_FIELD_GEOMETRY, NULL},
     {"tt",    &axis_torque_cfg,        sizeof(axis_torque_cfg),        PARAM_TORQUE,  SYS_FIELD_NONE,     NULL},
 };
 _Static_assert(sizeof(axis_torque_cfg_t) <= sizeof(axis_encoder_cfg_t), "increase FlashDB scratch size");

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "axis_encoder_table.h"
+#include "axis_encoder.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,6 +32,9 @@ typedef struct {
     bool pri_valid;
     uint16_t sec_raw;
     bool sec_valid;
+#if C3_ENCODER_LAYOUT == 2
+    axis_pair_t pair;
+#endif
 } axis_encoder_calib_fb_t;
 
 typedef enum {

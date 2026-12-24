@@ -3,12 +3,15 @@
 
 // 系统动作。失能优先，其他操作每次只提交一项。
 typedef enum {
+#ifdef GD_SWEEP
+    SYS_SWEEP = 256, // not representable by the control-word low byte
+#endif
     SYS_ENABLE = 1, SYS_DISABLE = 2, SYS_ZERO = 0x03, SYS_CALIBRATE = 0xF1,
     SYS_IDENTIFY = 0xF2, SYS_CLEAR = 0xFF
 } sys_action_t;
 
 enum { SYS_INIT, SYS_SELF_CHECK, SYS_READY, SYS_SERVICE, SYS_FAULT };
-enum { OP_IDLE, OP_RUNNING, OP_SUCCESS, OP_FAILED, OP_REJECTED, OP_INTERRUPTED };
+enum { OP_IDLE, OP_RUNNING, OP_SUCCESS, OP_FAILED, OP_REJECTED, OP_INTERRUPTED, OP_QUEUED };
 enum { OP_ZERO, OP_CALIB, OP_IDENT, OP_SAVE, OP_COUNT };
 
 typedef struct {
@@ -41,6 +44,8 @@ typedef struct {
 
 sys_motion_t sys_exchange_target(const axis_mit_cmd_t *target);
 bool sys_encoder_dirty(void);
+uint32_t sys_action_receipt(void);
+bool sys_action_ready(sys_action_t action);
 bool sys_request(sys_action_t action);
 // SDO 配置自动保存单键，显式请求可保存整组。返回值表示受理，完成结果看 OP_SAVE。
 bool sys_save_request(void);

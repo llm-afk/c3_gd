@@ -221,17 +221,63 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
     last_error_report = 0
     outstanding = 0
     pending = 0
+    receipt_query = sdo.read_request(0x211E)
+    checking = False
+    next_check = 0.
+    ticket = last_ticket = None
     parameter = scan = None
     readdress = False
     transfer = None
 
     trace = None
 
-    def task_ack(code, data):
+    def check_later():
+        nonlocal checking, next_check, deadline, ticket
+        checking, ticket = True, None
+        next_check = perf_counter() + .004
+        deadline = next_check + .65
+
+    def poll_receipt(now):
+        nonlocal next_check
+        if checking and now >= next_check:
+            bus.send(Frame(0x600 + node, receipt_query))
+            next_check = now + .025
+
+    def apply_receipt(data):
+        nonlocal checking, ticket, last_ticket, pending, owned
+        code = pending or _control_code(parameter)
+        message = "未确认执行结果"
+        if data[0] == 0x43:
+            action, state = data[4:6]
+            serial = int.from_bytes(data[6:8], "little")
+            if serial == last_ticket:
+                return
+            if action == code and ticket in (None, serial):
+                ticket = serial
+                # Long tasks continue on trace PDO once System starts them.
+                if state == 6 or (state == 1 and code not in (CALIBRATE, IDENTIFY)):
+                    return
+                last_ticket = serial
+                if state in (1, 2):
+                    message = "请求已受理" if code in (CALIBRATE, IDENTIFY) else "已生效"
+                    if code == DISABLE:
+                        owned = False
+                    if code in (CALIBRATE, IDENTIFY):
+                        start_trace(code)
+                elif state in (3, 4, 5):
+                    message = {3:"执行失败", 4:"请求被拒绝", 5:"已中断"}[state]
+        checking = False
+        if pending:
+            pending = 0
+            events.put(("done", NAMES[code] + message))
+        else:
+            # Raw SDO consumers receive the original wire ACK, never a synthetic abort.
+            complete_parameter(ACK)
+
+    def start_trace(code):
         nonlocal trace
-        if data == ACK and code in (CALIBRATE, IDENTIFY):
-            trace = TraceReader(1 if code == CALIBRATE else 2, node, code, perf_counter())
-            events.put(("trace_mode", code))
+        trace = TraceReader(1 if code == CALIBRATE else 2, node, code, perf_counter())
+        events.put(("trace_mode", code))
 
     def finish_iap(message):
         nonlocal transfer
@@ -243,7 +289,8 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
     tx = rx = 0
 
     def command(action):
-        nonlocal pending, deadline, owned
+        nonlocal pending, deadline, owned, checking
+        checking = False
         if action in _MOTION:
             owned = True
         data = command_bytes(action)
@@ -273,7 +320,7 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
     def receive():
         nonlocal pending, rx, owned, outstanding, last_feedback, readdress
         nonlocal errors, last_error_report, switching, node, payload, target
-        nonlocal tx, start, transfer
+        nonlocal tx, start, transfer, last_ticket
         try:
             frame = bus.recv(timeout=0)
         except CanEventError as exc:
@@ -304,6 +351,7 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
                     switching = _Switch(node, switching.revision)
                     bus.send(Frame(0x300 + node, b""))
                 elif not closing.is_set():
+                    last_ticket = None
                     node = destination
                     targets.discard_through(switching.revision)
                     target = (0.,)*5
@@ -338,10 +386,13 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
                 rx += 1
                 outstanding = max(0, outstanding-1)
                 batch.append((last_rx, *target[:3], *values))
+        elif frame.can_id == 0x580 + node and checking:
+            if sdo.matches(receipt_query, data):
+                apply_receipt(data)
         elif frame.can_id == 0x580 + node and parameter and sdo.matches(parameter, data):
-            if data == ACK and _control_code(parameter) == DISABLE:
-                owned = False
-            task_ack(_control_code(parameter), data)
+            if data == ACK and _control_code(parameter) in NAMES:
+                check_later()
+                return True
             if data[:4] == bytes.fromhex("60 40 20 00") and parameter[4] != node:
                 # Node writes are committed with PWM off. Stop targeting the old ID.
                 readdress = True
@@ -349,12 +400,11 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
             complete_parameter(data)
         elif (frame.can_id == 0x580 + node and pending
               and is_control_response(data)):
-            task_ack(pending, data)
-            name = NAMES[pending]
-            if data == ACK and pending == DISABLE:
-                owned = False
-            pending = 0
-            events.put(("done", name + ("请求已受理" if data == ACK else "请求被拒绝")))
+            if data == ACK:
+                check_later()
+            else:
+                events.put(("done", NAMES[pending] + "请求被拒绝"))
+                pending = 0
         return True
 
     try:
@@ -488,7 +538,7 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
             if action == DISABLE:
                 # 0x2002 write ACKs contain no opcode. A displaced ACK cannot
                 # confirm this disable, even if the first request was a raw SDO.
-                uncertain = bool(pending) or _control_code(parameter) is not None
+                uncertain = not checking and (bool(pending) or _control_code(parameter) is not None)
                 if parameter:
                     complete_parameter()
                 command(DISABLE)
@@ -514,7 +564,7 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
                     query = trace.query(now)
                     if query:
                         bus.send(query)
-            elif not transfer:
+            elif not transfer and (pending or _control_code(parameter)) not in (CALIBRATE, IDENTIFY):
                 bus.send(payload)
                 tx += 1
                 outstanding += 1
@@ -522,6 +572,7 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
             if due < now - 2 * period:
                 due = now + period
             wake = max(due, now + .00065)
+            poll_receipt(now)
             # At most one SDO per PDO tick. Advance only after a matching
             # response, without waiting for the GUI or queueing the whole table.
             if scan and parameter is None and not closing.is_set():
@@ -556,10 +607,13 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
             if switching and now >= switch_deadline:
                 reject_switch(f"ID {switching.node} 状态无应答，未切换")
             if parameter and now > deadline:
-                complete_parameter()
+                complete_parameter(ACK if checking else None)
+                checking = False
             if pending and now > deadline:
+                message = "执行回执超时" if checking else "控制应答超时"
+                checking = False
                 pending = 0
-                events.put(("done", "控制应答超时，请确认驱动器状态"))
+                events.put(("done", message + "，请确认驱动器状态"))
             if now >= flush:
                 if getattr(bus,"bench_sample",None) is not None:
                     events.put(("bench",bus.bench_sample))
@@ -591,7 +645,7 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
         try:
             if owned or pending == DISABLE or control == DISABLE:
                 stopping = pending == DISABLE or control == DISABLE
-                uncertain = not stopping and (bool(pending) or control is not None)
+                uncertain = not checking and not stopping and (bool(pending) or control is not None)
                 if not stopping:
                     command(DISABLE)
                 if uncertain:
@@ -599,6 +653,7 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
                     events.put(("status", "已发送失能，请确认关桥"))
                 else:
                     while (pending or parameter) and perf_counter() < deadline:
+                        poll_receipt(perf_counter())
                         if not receive():
                             sleep(.001)
                     if pending or parameter:

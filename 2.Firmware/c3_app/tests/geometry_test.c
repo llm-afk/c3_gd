@@ -42,12 +42,13 @@ static bool board_read_offaxis_b(uint16_t *raw)
     return true;
 }
 
-static bool board_fuse_primary(uint16_t a, uint16_t b, uint16_t *raw)
+static bool synthetic_fuse(uint16_t a, uint16_t b, uint16_t *raw)
 {
     reads |= 8;
     assert((uint16_t)(a-b) == 274);
+    if (missing&8) return false;
     *raw = (uint16_t)(a-137);
-    return !(missing & 8);
+    return true;
 }
 #endif
 
@@ -57,6 +58,14 @@ static void read_angles(uint16_t pri, uint16_t sec)
     secondary = sec;
     reads = 0;
     encoder_input_read(&axis_encoder_fb);
+#if C3_ENCODER_LAYOUT == C3_PRIMARY_OFFAXIS_PAIR
+    axis_pair_t pair=axis_encoder_fb.pair;
+    assert(pair.fresh==((~missing)&3) && pair.usable==pair.fresh);
+    assert(!axis_resolve_pair(&axis_encoder_fb));
+    if (pair.fresh&1) assert(pair.a==(uint16_t)(pri+137));
+    if (pair.fresh&2) assert(pair.b==(uint16_t)(pri-137));
+    axis_encoder_fb.pri_valid=pair.usable==3 && synthetic_fuse(pair.a,pair.b,&axis_encoder_fb.pri_raw);
+#endif
 }
 
 static void test_acquisition(void)
@@ -139,7 +148,7 @@ static void compare_recovery(unsigned a, unsigned b, unsigned cases)
         const uint16_t raw = (uint16_t)(pri + c->pri_zero);
         const uint16_t aux = (uint16_t)(sec + c->sec_zero);
         axis_encoder_fb = (axis_encoder_fb_t){
-            c->pri_reverse ? (uint16_t)-raw : raw, c->sec_reverse ? (uint16_t)-aux : aux, true, true
+            .pri_raw=c->pri_reverse ? (uint16_t)-raw : raw, .sec_raw=c->sec_reverse ? (uint16_t)-aux : aux, .pri_valid=true, .sec_valid=true
         };
         axis_encoder_init();
         const int64_t pos = reference(pri,sec);

@@ -14,8 +14,12 @@ def validate(image):
     if not 49 <= len(image) <= CAPACITY or image[-12:-4] != b"C3APP001":
         raise ValueError("请选择完整的 C3 App .bin 固件")
     stack, reset = struct.unpack_from("<II", image)
-    if not (0x20000000 < stack <= 0x20030000 and not stack & 7 and reset & 1
-            and 8 <= (reset & ~1) - 0x08016000 <= len(image) - 41):
+    # Same IAP protocol, distinct App vectors. Device verifies its own layout.
+    layouts = ((0x08016000, 0x20030000, CAPACITY), (0x08002000, 0x20008000, 56 * 1024))
+    if stack & 7 or not reset & 1 or not any(
+            0x20000000 < stack <= ram and len(image) <= capacity
+            and 8 <= (reset & ~1) - base <= len(image) - 41
+            for base, ram, capacity in layouts):
         raise ValueError("固件启动地址与 C3 App 不符")
     crc, = struct.unpack_from("<I", image, len(image)-4)
     if zlib.crc32(image[:-4]) != crc:

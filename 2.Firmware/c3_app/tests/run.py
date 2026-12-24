@@ -8,6 +8,8 @@ from model_sources import APP, AXIS, CONTROL, CFLAGS
 
 
 def compile_test(folder, name, sources, flags=CFLAGS):
+    # The standalone joint resolver requires the GD three-encoder layout.
+    sources = [s for s in sources if Path(s).name != 'axis_joint.c']
     exe = folder / (name + '.exe')
     subprocess.run(['gcc', *flags, f'tests/{name}.c', *sources, '-lm', '-o', exe],
                    cwd=APP, check=True)

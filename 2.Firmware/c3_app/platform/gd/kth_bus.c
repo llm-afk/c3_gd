@@ -97,38 +97,35 @@ bool kth_transfer(unsigned i, uint32_t tx, uint32_t *rx)
     return ok;
 }
 
-// APB1 timer clock 120 MHz. One pulse per A completion, no active waiting.
-static void gap_cancel(void)
+#ifdef GD_KTH_RTT
+// Both 7.5 MHz SPI ports sample the same slot. Never stall on a missing reply.
+bool kth_read_bc_parallel(uint32_t *b,uint32_t *c)
 {
-    TIMER_CTL0(TIMER5) = TIMER_CTL0_SPM;
-    TIMER_INTF(TIMER5) = 0;
-    NVIC_ClearPendingIRQ(TIMER5_IRQn);
-}
-
-static void gap_init(void)
-{
-    rcu_periph_clock_enable(RCU_TIMER5);
-    timer_deinit(TIMER5);
-    TIMER_PSC(TIMER5) = 0;
-    TIMER_CAR(TIMER5) = 960u - 1u;
-    TIMER_SWEVG(TIMER5) = TIMER_SWEVG_UPG;
-    gap_cancel();
-    TIMER_DMAINTEN(TIMER5) = TIMER_DMAINTEN_UPIE;
-    NVIC_SetPriority(TIMER5_IRQn,1);
-    NVIC_EnableIRQ(TIMER5_IRQn);
-}
-
-static void gap_start(void)
-{
-    TIMER_CNT(TIMER5) = 0;
-    TIMER_CTL0(TIMER5) = TIMER_CTL0_SPM | TIMER_CTL0_CEN;
-}
-
-static bool gap_elapsed(void)
-{
-    if (!(TIMER_INTF(TIMER5) & TIMER_INTF_UPIF)) return false;
-    TIMER_INTF(TIMER5) = 0;
+    const unsigned limit=2400u;
+    uint32_t t=kth_cycles(),x=0,y=0;
+    GPIO_BC(GPIOA)=GPIO_PIN_15;
+    GPIO_BC(GPIOB)=GPIO_PIN_6;
+    interval();
+    bool ok=true;
+    for(unsigned i=0;i<2;i++) {
+        if(!ready(SPI0,SPI_STAT_TBE,SPI_STAT_TBE,t,limit) ||
+           !ready(SPI2,SPI_STAT_TBE,SPI_STAT_TBE,t,limit)) { ok=false; break; }
+        SPI_DATA(SPI0)=0;
+        SPI_DATA(SPI2)=0;
+        if(!ready(SPI0,SPI_STAT_RBNE,SPI_STAT_RBNE,t,limit) ||
+           !ready(SPI2,SPI_STAT_RBNE,SPI_STAT_RBNE,t,limit)) { ok=false; break; }
+        x=(x<<16)|(uint16_t)SPI_DATA(SPI0);
+        y=(y<<16)|(uint16_t)SPI_DATA(SPI2);
+    }
+    ok=ok && ready(SPI0,SPI_STAT_TRANS,0,t,limit) && ready(SPI2,SPI_STAT_TRANS,0,t,limit);
+    interval();
+    GPIO_BOP(GPIOA)=GPIO_PIN_15;
+    GPIO_BOP(GPIOB)=GPIO_PIN_6;
+    if(!ok) { bus_setup(SPI0,false); bus_setup(SPI2,false); return false; }
+    *b=x; *c=y;
     return true;
 }
-
+#else
+#include "gd_plan.h"
 #include "kth_dma.h"
+#endif

@@ -66,9 +66,17 @@ int main(void)
     assert(lit);
     sys_led_tick(210);
     assert(!lit);
+    assert(fabsf(gd_motor_temp(2117,10000)-23.4794f)<.001f);
+    assert(fabsf(gd_driver_temp(2139)-22.9753f)<.001f);
     double worst=0;
     for (unsigned i=0;i<4096;i++) {
         float t=gd_driver_temp(i);
+        float motor=gd_motor_temp(i,10000);
+        if (i<16 || i>4079) assert(isnan(motor));
+        else {
+            double temp=1./(1./298.15+log(i/(4095.-i))/3950.)-273.15;
+            assert(fabs(motor-temp)<.001);
+        }
         if (i<16 || i>4079) {assert(isnan(t)); continue;}
         double ref=1./(1./298.15+log(i/(4095.-i))/3900.)-273.15;
         assert(isfinite(t));

@@ -1,5 +1,8 @@
 #include <stdatomic.h>
 #include "com_can.h"
+#ifdef GD_CONSOLE
+#include "gd_console_ident.h"
+#endif
 #include "axis_trace.h"
 #include "axis_resistance.h"
 #include "sys_control.h"
@@ -90,13 +93,11 @@ static void handle_sdo(com_can_frame_t *frame, uint16_t node)
 
     const uint16_t index = frame->data[1] | (uint16_t)frame->data[2] << 8;
     frame->can_id = MSG_ID_SDO_SRV + node;
-    const bool config = index != OD_CONTROL && index != OD_SAVE && frame->data[0] != CS_R;
     if (waiting_config && index != OD_CONTROL && frame->data[0] != CS_R) {
         frame->data[0] = CS_ERR;
         memset(frame->data + 4, 0, 4);
     } else {
-        od_exchange(frame->data);
-        if (config && frame->data[0] == CS_W_ACK) {
+        if (od_exchange(frame->data)) {
             pending_config = *frame;
             waiting_config = true;
             complete_config();
@@ -125,6 +126,9 @@ static bool trace_page(uint8_t *d)
     unsigned count = meta & 65535u, stage = (meta >> 16) & 255u;
     if (cal && !(stage & 0x30)) count = 0; // wait for direction
     if (count > (cal ? CAL_SAMPLES : IDENT_SAMPLES) || start > count) return false;
+#ifdef GD_CONSOLE
+    if (!cal && sys_fb.op[OP_IDENT]==OP_RUNNING) gd_ident_ping();
+#endif
     unsigned size = count - start;
     const unsigned offset = live ? 40u : 32u;
     const unsigned capacity = (64u-offset)/(cal ? 2u : 4u);

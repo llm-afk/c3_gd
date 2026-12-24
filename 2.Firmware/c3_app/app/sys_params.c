@@ -40,6 +40,9 @@ static void load_fields(const sys_field_t *fields, size_t count)
     uint8_t data[sizeof(axis_encoder_cfg_t)];
     for (size_t i = 0; i < count; ++i) {
         const sys_field_t *f = &fields[i];
+#ifdef GD_CONSOLE
+        if (f->group == PARAM_ENCODER && fields == legacy_fields) continue;
+#endif
         if (f->size > sizeof data || !read_value(f, data)) continue;
         if (f->valid && !f->valid(data)) continue;
         memcpy(f->ram, data, f->size);
@@ -63,7 +66,13 @@ static uint32_t calibration_crc(void)
 }
 
 static uint32_t seal;
-static const sys_field_t calibration_key = {"cal1", &seal, 4, PARAM_ENCODER, SYS_FIELD_NONE, NULL};
+static const sys_field_t calibration_key = {
+#ifdef GD_CONSOLE
+    "calJ",
+#else
+    "cal1",
+#endif
+    &seal, 4, PARAM_ENCODER, SYS_FIELD_NONE, NULL};
 
 bool sys_params_load(void)
 {

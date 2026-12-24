@@ -17,26 +17,23 @@ static bool board_read_primary(uint16_t *raw);
 #elif C3_ENCODER_LAYOUT == C3_PRIMARY_OFFAXIS_PAIR
 static bool board_read_offaxis_a(uint16_t *raw);
 static bool board_read_offaxis_b(uint16_t *raw);
-static bool board_fuse_primary(uint16_t a, uint16_t b, uint16_t *primary);
-
-static inline bool board_read_primary(uint16_t *raw)
-{
-    uint16_t a, b;
-    const bool valid_a = board_read_offaxis_a(&a);
-    const bool valid_b = board_read_offaxis_b(&b);
-    uint16_t fused;
-    if (!valid_a || !valid_b || !board_fuse_primary(a, b, &fused)) return false;
-    *raw = fused;
-    return true;
-}
 #else
 #error "Unknown C3_ENCODER_LAYOUT"
 #endif
 
-// 同一接口始终只有两个逻辑角。无效时保留最后一次有效原码，供诊断。
+// Preserve individual raw readings even if the other sensor is missing.
 static inline void encoder_input_read(axis_encoder_fb_t *last)
 {
+#if C3_ENCODER_LAYOUT == C3_PRIMARY_OFFAXIS_PAIR
+    axis_pair_t *pair=&last->pair;
+    const bool a=board_read_offaxis_a(&pair->a);
+    const bool b=board_read_offaxis_b(&pair->b);
+    pair->usable=(unsigned)a|((unsigned)b<<1);
+    pair->fresh=pair->usable;
+    last->pri_valid=false; // Axis owns conversion to mechanical angle.
+#else
     last->pri_valid = board_read_primary(&last->pri_raw);
+#endif
     last->sec_valid = board_read_secondary(&last->sec_raw);
 }
 

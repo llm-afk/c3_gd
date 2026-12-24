@@ -29,7 +29,8 @@ extern const size_t ODObjsCount;
 
 enum { OD_STATUS_BYTES = 32 };
 void od_pack_status(uint8_t data[OD_STATUS_BYTES]);
-void od_exchange(uint8_t frame[8]);
+// True only for a successful write requiring a deferred Flash ACK.
+bool od_exchange(uint8_t frame[8]);
 uint8_t OD_read(uint16_t idx, uint8_t *data);
 uint8_t od_write(uint16_t idx, uint8_t *data, uint8_t size);
 

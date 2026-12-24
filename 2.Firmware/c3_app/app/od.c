@@ -1,6 +1,10 @@
 #include "od.h"
+#ifdef GD_SWEEP
+#include "gd_sweep.h"
+#endif
 #ifdef C3_GD
 #include "gd_board.h"
+#include "kth_window.h"
 #endif
 #include "sys_params.h"
 #include "sys_control.h"
@@ -24,7 +28,17 @@ static const OD_entry_t *find_entry(uint16_t index)
 uint8_t OD_read(uint16_t idx, uint8_t *data)
 {
 #ifdef C3_GD
+#ifdef GD_SWEEP
+    uint32_t word;
+    if (gd_sweep_read(idx,&word)) { memcpy(data,&word,4); return CS_R_ACK_4; }
+#endif
     // Read-only contiguous words. Each volatile load is one aligned snapshot.
+    if (idx >= 0x2615 && idx <= 0x261e) {
+        uint32_t value = kth_window_word(idx);
+        memcpy(data, &value, 4);
+        return CS_R_ACK_4;
+    }
+    if (idx==0x2614) { uint32_t word=gd_gate_failure; memcpy(data,&word,4); return CS_R_ACK_4; }
     if (idx >= 0x2600 && idx <= 0x2613) {
         _Static_assert(sizeof gd_diag / sizeof gd_diag[0] == 19, "GD diagnostic range");
         uint32_t word = idx == 0x2613 ? gd_stage : gd_diag[idx - 0x2600];
@@ -56,6 +70,15 @@ uint8_t od_write(uint16_t idx, uint8_t *data, uint8_t size)
 {
     const OD_entry_t *entry = find_entry(idx);
     bool ok = false;
+#ifdef GD_SWEEP
+    if (idx>=0x2620 && idx<=0x2628 && size==4) {
+        uint32_t word;
+        memcpy(&word,data,4);
+        ok=gd_sweep_write(idx,word);
+        memset(data,0,4);
+        return ok ? CS_W_ACK : CS_ERR;
+    }
+#endif
     if (entry && (entry->attribute & ATTR_W) && size == entry->datasize) {
         if (entry->attribute & ATTR_PARAM) ok = sys_write_config(entry->obj, data, entry->datasize);
         else if (entry->update_func) ok = entry->update_func(data);
@@ -71,7 +94,7 @@ uint8_t od_write(uint16_t idx, uint8_t *data, uint8_t size)
 }
 
 // Expedited SDO, subindex zero. ODList defines all accessible objects.
-void od_exchange(uint8_t d[8])
+bool od_exchange(uint8_t d[8])
 {
     const uint16_t idx = d[1] | ((uint16_t)d[2] << 8);
     uint8_t cs = CS_ERR;
@@ -82,4 +105,8 @@ void od_exchange(uint8_t d[8])
     }
     if (cs == CS_ERR) memset(d + 4, 0, 4);
     d[0] = cs;
+    if (cs != CS_W_ACK) return false;
+    const OD_entry_t *entry = find_entry(idx);
+    return entry && (entry->attribute & ATTR_PARAM);
+
 }

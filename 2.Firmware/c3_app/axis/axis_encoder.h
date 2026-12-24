@@ -27,6 +27,12 @@ typedef struct {
     axis_encoder_table_t table;
 } axis_encoder_cfg_t;
 
+typedef struct {
+    uint16_t a,b;             // uncorrected, last good counts
+    uint32_t a_ticks,b_ticks; // DWT cycle at SPI start, wraps modulo 2^32
+    uint8_t fresh, usable, secondary_fresh;    // bit 0 A, bit 1 B. Held samples never count as fresh.
+} axis_pair_t;
+
 /* 逻辑主副角，每机械圈 65536 码。主角可以由多颗器件合成。
  * 平台交付本拍原码，方向、机械零点及电角补偿统一在 Axis 处理。
  * 仅在对应 valid 为真时使用该读数。 */
@@ -35,7 +41,18 @@ typedef struct {
     uint16_t sec_raw;
     bool pri_valid;     // 本拍主编码器帧有效
     bool sec_valid;     // 本拍副编码器帧有效
+#if C3_ENCODER_LAYOUT == 2
+    axis_pair_t pair;
+#endif
 } axis_encoder_fb_t;
+#if C3_ENCODER_LAYOUT == 2
+static inline bool axis_resolve_pair(axis_encoder_fb_t *fb)
+{
+    // Mechanical model pending. Never substitute an uncalibrated ring angle.
+    (void)fb;
+    return false;
+}
+#endif
 
 typedef struct {
     uint16_t theta_e;       // 电角度，每电周 65536 码

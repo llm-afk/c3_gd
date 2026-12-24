@@ -23,6 +23,7 @@ class Plot(W.QWidget):
         self.title, self.names, self.count, self.unit = title, names, count, unit
         self.series = [[] for _ in names]
         self.times = []
+        self.sample_ms = .5
         self.setMinimumHeight(136)
 
     def add_current(self, seconds, dq):
@@ -35,7 +36,7 @@ class Plot(W.QWidget):
         if self.times:
             return self.times[i]
         if not self.count:
-            return (i+1)*.5
+            return (i+1)*self.sample_ms
         return (i+(.5 if self.count==256 else .125))*360/self.count
 
     def paintEvent(self,event):
@@ -59,7 +60,7 @@ class Plot(W.QWidget):
             while self.times and right < self.times[-1]:
                 right *= 2
         else:
-            right = max(500, ((size+199)//200)*100)
+            right = max(500, ((int(size*self.sample_ms+99.5))//100)*100)
         limit = max(.01,max((abs(v) for line in self.series for v in line),default=1)*1.1)
         for k in range(5):
             xx,yy = x+w*k/4,y+h*k/4
@@ -269,6 +270,10 @@ class TaskWindow(W.QDialog):
             self.finish(page["message"],False)
             return
         phases = PHASES[self.kind-1]
+        if self.kind==2:
+            self.plot.sample_ms=page.get("sample_ms",.5)
+            if self.plot.sample_ms==4:
+                phases=("对齐","相电阻","电感辨识","加速","正向测磁链","换向","反向测磁链与减速")
         stage = phases[page["stage"]]
         self.phase_number.setText(f"{page['stage']+1}/{len(phases)}")
         if stage not in self.stages:
@@ -293,7 +298,8 @@ class TaskWindow(W.QDialog):
         else:
             for j,line in enumerate(self.plot.series):
                 line.extend(v*.01 for v in pts[j::2])
-            self.count.setText(f"{len(self.plot.series[0])*.5:g} ms    ·    2 kHz")
+            rate="250 Hz" if self.plot.sample_ms==4 else "2 kHz"
+            self.count.setText(f"{len(self.plot.series[0])*self.plot.sample_ms:g} ms    ·    {rate}")
             self.values(page["results"])
         if pts:
             self.export.setEnabled(True)

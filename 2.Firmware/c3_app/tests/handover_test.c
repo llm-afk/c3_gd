@@ -192,7 +192,7 @@ static void preempt_reader(void)
 
 static void fault_at(unsigned kind, unsigned offset)
 {
-    const axis_fault_t faults[] = {AXIS_FAULT_BREAK, AXIS_FAULT_VBUS, AXIS_FAULT_CURRENT,
+    const axis_fault_t faults[] = {AXIS_FAULT_BREAK, AXIS_FAULT_UNDERVOLTAGE, AXIS_FAULT_CURRENT,
                                    AXIS_FAULT_ENCODER, AXIS_FAULT_PWM_DEADLINE};
     CHECK(kind < sizeof faults/sizeof faults[0] && offset < PERIOD);
     const axis_fault_t cause = faults[kind];

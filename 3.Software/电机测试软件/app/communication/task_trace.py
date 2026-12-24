@@ -14,6 +14,7 @@ class TraceReader:
         self.finished = False
         self.started = now
         self.version = 2
+        self.dt = None
 
     def query(self, now):
         if now >= self.next:
@@ -30,7 +31,8 @@ class TraceReader:
         offset = 40 if ver == 2 else 32
         if (ver != self.version or kind != self.kind or start != self.offset or op > 5 or
                 stage > (5 if cal else 6) or epoch & 1 or total > (576 if cal else 5120)
-                or start+n > total or n > (64-offset)//(2 if cal else 4) or (not cal and dt != 5)):
+                or start+n > total or n > (64-offset)//(2 if cal else 4) or (not cal and (dt not in (5,40) or
+                    total > 25600//dt or self.dt not in (None,dt)))):
             return
         if self.epoch is None:
             if op == 0 or (op == 2 and now-self.started < .08):
@@ -46,9 +48,10 @@ class TraceReader:
         if dq and not all(map(math.isfinite,dq)):
             dq = None
         points = struct.unpack_from(f"<{n if cal else n*2}h",data,offset)
+        self.dt = dt
         self.offset += n
         self.finished = op in (2,3,4,5) and self.offset == total
         self.next = now + (.001 if self.offset < total else .030 if cal else .004)
         self.expires = now + 1
-        return dict(stage=stage,op=op,error=error,results=results,start=start,
+        return dict(sample_ms=dt/10,stage=stage,op=op,error=error,results=results,start=start,
                     points=points,dq=dq,elapsed_s=now-self.started,direction=direction,finished=self.finished,epoch=epoch)

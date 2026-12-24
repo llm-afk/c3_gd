@@ -1,4 +1,7 @@
 #include "sys_update.h"
+#ifdef GD_SWEEP
+#include "gd_sweep.h"
+#endif
 #include "sys_control.h"
 #include "sys_params.h"
 #include "FreeRTOS.h"
@@ -34,6 +37,9 @@ typedef struct {
 
 // 一次性命令只在这里映射到状态。有完成回执的动作才占用 op 槽。
 static const action_entry_t actions[] = {
+#ifdef GD_SWEEP
+    {SYS_SWEEP, AXIS_SWEEP, AXIS_TASK_NONE, OP_COUNT, PARAM_COUNT},
+#endif
     {SYS_ENABLE,    AXIS_MIT,           AXIS_TASK_NONE,          OP_COUNT, PARAM_COUNT},
     {SYS_DISABLE,   AXIS_IDLE,          AXIS_TASK_NONE,          OP_COUNT, PARAM_COUNT},
     {SYS_CLEAR,     AXIS_INIT,          AXIS_TASK_NONE,          OP_COUNT, PARAM_COUNT},
@@ -50,6 +56,17 @@ static const action_entry_t *find_action(sys_action_t action)
 }
 
 static const action_entry_t *queued;
+// 仅在任务临界区更新。后续命令覆盖回执，旧任务仍通过独立 op 结算。
+static struct {
+    uint16_t ticket;
+    uint8_t code, status;
+    uint32_t sequence;
+} receipt;
+
+uint32_t sys_action_receipt(void)
+{
+    return ((uint32_t)receipt.ticket << 16) | ((uint32_t)receipt.status << 8) | receipt.code;
+}
 static struct {
     const action_entry_t *entry;
     uint32_t sequence;
@@ -211,7 +228,10 @@ static bool idle_acknowledged(void)
 // A latched error need not be cleared for IAP. Never waive the physical bridge checks.
 bool sys_update_idle(void)
 {
-    return idle_acknowledged() && !(axis_fb.fault_active & AXIS_FAULT_BIT(AXIS_FAULT_VBUS));
+    const uint32_t unsafe = AXIS_FAULT_BIT(AXIS_FAULT_UNDERVOLTAGE) |
+                            AXIS_FAULT_BIT(AXIS_FAULT_OVERVOLTAGE) |
+                            AXIS_FAULT_BIT(AXIS_FAULT_ADC_INIT);
+    return idle_acknowledged() && !(axis_fb.fault_active & unsafe);
 }
 
 bool sys_idle_confirmed(void)
@@ -219,10 +239,25 @@ bool sys_idle_confirmed(void)
     return idle_acknowledged() && !axis_fb.fault_latched;
 }
 
-// 接收时和消费时均复核运行许可。失能始终优先。
-static bool action_ready(const action_entry_t *request)
+// 执行许可仅由主任务在消费时判断。
+bool sys_action_ready(sys_action_t action)
 {
+    const action_entry_t *request = find_action(action);
+    if (!request) return false;
+    if (action == SYS_DISABLE) return true;
+    if (queued || invalid_target) return false;
     if (restart_ticks || running.entry || saving || sys_params_busy() || !idle_acknowledged()) return false;
+#ifdef GD_SWEEP
+    if (request->action!=SYS_CLEAR && (request->action!=SYS_SWEEP || !gd_sweep_queued() ||
+        sys_update_state()!=UPDATE_IDLE)) return false;
+#elif defined(GD_CONSOLE)
+    // Rotor fusion and scan are pending. C zero is an independent idle action.
+    if (action==SYS_ZERO) {
+        if (!axis_fb.encoder.sec_valid || sys_update_state()!=UPDATE_IDLE) return false;
+    } else if (action!=SYS_CLEAR && action!=SYS_IDENTIFY) return false;
+    if (action==SYS_IDENTIFY && (sys_update_state()!=UPDATE_IDLE ||
+        axis_fb.vbus_v<20 || axis_fb.vbus_v>40)) return false;
+#endif
     if (request->action == SYS_CLEAR) return sys_fault_can_clear(false);
     return sys_fault_allows(sys_errors(), request->state);
 }
@@ -233,10 +268,17 @@ bool sys_request(sys_action_t action)
     if (!request) return false;
     taskENTER_CRITICAL();
     const bool accepted = action == SYS_DISABLE ||
-        (!queued && !invalid_target && action_ready(request));
+#ifdef GD_SWEEP
+        (!queued && sys_action_ready(action));
+#else
+        !queued;
+#endif
     if (accepted) {
         queued = request;
-        invalid_target = false;
+        ++receipt.ticket;
+        receipt.code = action;
+        receipt.status = OP_QUEUED;
+        if (action == SYS_DISABLE) invalid_target = false;
     }
     taskEXIT_CRITICAL();
     return accepted;
@@ -285,9 +327,9 @@ static void select_state(axis_state_t state)
 static void consume_action(const action_entry_t *request, bool fresh)
 {
     const bool has_task = request->task != AXIS_TASK_NONE;
-    if (!fresh || !action_ready(request)) {
+    if (!fresh || !sys_action_ready(request->action)) {
         sys_fb.result = DENIED;
-        if (has_task && !running.entry) sys_fb.op[request->op] = OP_REJECTED;
+        if (has_task && running.entry != request) sys_fb.op[request->op] = OP_REJECTED;
         return;
     }
     if (request->action == SYS_ZERO) {
@@ -307,7 +349,12 @@ static void sys_cmd_update(bool fresh, uint32_t stop_events)
     const action_entry_t *request = queued;
     queued = NULL;
     // 断链事件不伪造控制字。即使首帧已经清位，也撤销排队动作和预装目标。
-    if (stop_events) {
+    if (stop_events && (!request || request->action != SYS_DISABLE)) {
+        if (request) {
+            sys_fb.action = request->action;
+            consume_action(request, false);
+            receipt.status = OP_REJECTED;
+        }
         invalid_target = false;
         axis_cmd.mit = (axis_mit_cmd_t){0};
         select_state(AXIS_IDLE);
@@ -331,6 +378,10 @@ static void sys_cmd_update(bool fresh, uint32_t stop_events)
         } else {
             consume_action(request, fresh);
         }
+        if (request) {
+            receipt.status = sys_fb.result == ACCEPTED ? OP_RUNNING : OP_REJECTED;
+            receipt.sequence = axis_cmd.sequence;
+        }
     }
     invalid_target = false;
 }
@@ -347,6 +398,8 @@ static void finish_task(uint8_t result)
 {
     const action_entry_t *entry = running.entry;
     sys_fb.op[entry->op] = result;
+    if (receipt.status == OP_RUNNING && receipt.code == entry->action &&
+        receipt.sequence == running.sequence) receipt.status = result;
     if (result == OP_SUCCESS) {
         // Only a matched success receipt may replace a published result.
         if (entry->op == OP_IDENT) {
@@ -360,10 +413,16 @@ static void finish_task(uint8_t result)
             // Use the committed direction-corrected references, not the latest raw sample.
             sys_fb.zero_result = axis_encoder_cfg.pri_zero | ((uint32_t)axis_encoder_cfg.sec_zero << 16);
         }
+#ifdef GD_CONSOLE
+        // Results are read-only RAM. The host commits each selected OD field.
+        if (entry->op != OP_IDENT)
+#endif
+        {
         mark_dirty(entry->dirty_group);
         saving = 1u << entry->dirty_group;
         awaiting_idle = 100;
         sys_fb.op[OP_SAVE] = OP_RUNNING;
+        }
     }
     running.entry = NULL;
     select_state(AXIS_IDLE);
@@ -463,6 +522,26 @@ static void update_admission(bool fresh)
     }
 }
 
+// 等 Axis 确认实际输出。校准、辨识和标零由 finish_task 按任务序号结算。
+static void confirm_output(void)
+{
+    if (receipt.status != OP_RUNNING) return;
+    if (receipt.code == SYS_DISABLE) {
+        if (!axis_fb.pwm_enabled && !axis_ops.read_pwm_state()) receipt.status = OP_SUCCESS;
+        return;
+    }
+    if (receipt.code != SYS_ENABLE && receipt.code != SYS_CLEAR) return;
+    if (receipt.sequence != axis_cmd.sequence) {
+        receipt.status = OP_INTERRUPTED;
+    } else if (axis_fb.sequence == receipt.sequence) {
+        if (axis_fb.fault_latched || axis_fb.fault_active) receipt.status = OP_FAILED;
+        else if (receipt.code == SYS_ENABLE) {
+            if (axis_fb.state != AXIS_MIT) receipt.status = OP_FAILED;
+            else if (axis_fb.pwm_enabled && axis_ops.read_pwm_state()) receipt.status = OP_SUCCESS;
+        } else if (axis_fb.state == AXIS_IDLE) receipt.status = OP_SUCCESS;
+    }
+}
+
 void sys_loop(void)
 {
     const bool fresh = axis_collect();
@@ -474,6 +553,7 @@ void sys_loop(void)
 
     const bool hold = sys_params_poll(fresh);
     taskENTER_CRITICAL();
+    if (fresh) confirm_output();
     const bool accept_result = !hold && reconcile_feedback(fresh);
     update_save_status();
 

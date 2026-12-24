@@ -87,14 +87,21 @@ static void cycle(void)
             CHECK(axis_fb.fault==AXIS_FAULT_TEMPERATURE && !enabled);
             temp=71;
             step(140);
-            CHECK(axis_fb.fault_latched && !enabled && !sys_request(SYS_ENABLE));
+            CHECK(axis_fb.fault_latched && !enabled);
+            CHECK(sys_request(SYS_ENABLE));
+            step(2);
+            CHECK((sys_action_receipt()&65535)==(OP_REJECTED<<8|SYS_ENABLE));
+            CHECK(!enabled && axis_fb.fault_latched);
             temp=25;
             step(230);
             CHECK(!axis_fb.fault_latched && !enabled && axis_fb.state==AXIS_IDLE);
             CHECK(axis_cmd.mit.torque_nm==0);
             break;
         case 6:
-            CHECK(!sys_request(SYS_ENABLE));
+            CHECK(sys_request(SYS_ENABLE));
+            step(2);
+            CHECK((sys_action_receipt()&65535)==(OP_REJECTED<<8|SYS_ENABLE));
+            CHECK(enabled && starts==before+1);
             CHECK(sys_request(SYS_DISABLE));
             break;
         case 7:

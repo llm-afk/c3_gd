@@ -13,17 +13,26 @@ static inline void gd_begin(void)
     fmc_unlock();
     fmc_flag_clear(FMC_FLAG_END | FMC_FLAG_WPERR | FMC_FLAG_PGAERR | FMC_FLAG_PGERR);
 }
+#if defined(GD_CONSOLE) && defined(__arm__)
+bool gd_flash_pause(void);
+bool gd_flash_resume(bool ok);
+#else
+static inline bool gd_flash_pause(void) { return true; }
+static inline bool gd_flash_resume(bool ok) { return ok; }
+#endif
 static inline bool gd_erase(uint32_t addr)
 {
     if (addr % C3_PAGE_SIZE || !gd_range(addr, C3_PAGE_SIZE, C3_REQUEST_BASE, 0x08020000u)) return false;
+    if (!gd_flash_pause()) return false;
     gd_begin();
     const bool ok = fmc_page_erase(addr) == FMC_READY;
     fmc_lock();
-    return ok;
+    return gd_flash_resume(ok);
 }
 static inline bool gd_write(uint32_t addr, const uint8_t *src, size_t len)
 {
     if ((addr | len) & 7u || !gd_range(addr, len, C3_REQUEST_BASE, 0x08020000u)) return false;
+    if (!gd_flash_pause()) return false;
     gd_begin();
     fmc_program_width_set(FMC_PROG_W_32B);
     size_t offset = 0;
@@ -33,5 +42,5 @@ static inline bool gd_write(uint32_t addr, const uint8_t *src, size_t len)
         if (word != UINT32_MAX && fmc_word_program(addr + offset, word) != FMC_READY) break;
     }
     fmc_lock();
-    return offset == len && memcmp((const void *)addr, src, len) == 0;
+    return gd_flash_resume(offset == len && memcmp((const void *)addr, src, len) == 0);
 }

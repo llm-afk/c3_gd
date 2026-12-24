@@ -78,6 +78,10 @@ static void enc(axis_encoder_fb_t *f)
     const float count = theta * 65536.0f / (16 * AXIS_TWO_PI_F);
     *f = (axis_encoder_fb_t){(uint16_t)(1000 - lroundf(count)),
         (uint16_t)(65000 + lroundf(count * 24.0f / 25)), !bad_encoder, true};
+#ifdef GD_CONSOLE
+    f->pair.secondary_fresh=1;
+    f->pair.a=123; f->pair.b=456; f->pair.fresh=3;
+#endif
 }
 static axis_phase_current_t injected;
 static void current(axis_phase_current_t *f)
@@ -396,7 +400,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "limits")) {
         bus = 20;
         run(230);
-        CHECK(!enabled && !starts && axis_fb.fault == AXIS_FAULT_VBUS);
+        CHECK(!enabled && !starts && axis_fb.fault == AXIS_FAULT_UNDERVOLTAGE);
         bus = 48;
         clear_fault();
         const float bad[] = {20,70,19,71,NAN};
@@ -410,8 +414,10 @@ int main(int argc, char **argv)
             CHECK(enabled);
             bus = bad[i];
             run(3);
-            CHECK(!enabled && axis_fb.fault == AXIS_FAULT_VBUS);
-            CHECK(axis_fb.fault_active & AXIS_FAULT_BIT(AXIS_FAULT_VBUS));
+            const axis_fault_t cause = !isfinite(bus) ? AXIS_FAULT_ADC_INIT :
+                bus <= 20 ? AXIS_FAULT_UNDERVOLTAGE : AXIS_FAULT_OVERVOLTAGE;
+            CHECK(!enabled && axis_fb.fault == cause);
+            CHECK(axis_fb.fault_active == AXIS_FAULT_BIT(cause));
             bus = 48;
             clear_fault();
         }
@@ -427,7 +433,7 @@ int main(int argc, char **argv)
             CHECK(enabled);
             bus = k ? 60 : 24;
             run(3);
-            CHECK(!enabled && axis_fb.fault == AXIS_FAULT_VBUS);
+            CHECK(!enabled && axis_fb.fault == (k ? AXIS_FAULT_OVERVOLTAGE : AXIS_FAULT_UNDERVOLTAGE));
             bus = 48;
             clear_fault();
         }
@@ -518,7 +524,7 @@ int main(int argc, char **argv)
         else temp = hot ? 150 : NAN;
         run(230);
         CHECK(!enabled && !starts && axis_fb.fault_latched);
-        CHECK(axis_fb.fault == (supply ? AXIS_FAULT_VBUS : hot ? AXIS_FAULT_TEMPERATURE : AXIS_FAULT_NTC));
+        CHECK(axis_fb.fault == (supply ? AXIS_FAULT_UNDERVOLTAGE : hot ? AXIS_FAULT_TEMPERATURE : AXIS_FAULT_NTC));
         bus = 30;
         temp = 25;
         run(150);
@@ -706,7 +712,7 @@ int main(int argc, char **argv)
     command(AXIS_MIT);
     test_cmd.mit = (axis_mit_cmd_t){0};
     run(4);
-    CHECK(!enabled && axis_fb.fault == AXIS_FAULT_VBUS);
+    CHECK(!enabled && axis_fb.fault == AXIS_FAULT_UNDERVOLTAGE);
     command(AXIS_INIT);
     run(5);
     CHECK((axis_fb.state == AXIS_IDLE && axis_fb.fault_latched) && !enabled);

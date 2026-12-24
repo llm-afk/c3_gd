@@ -28,6 +28,9 @@ typedef struct {
 
 typedef enum {
     AXIS_INIT, AXIS_IDLE, AXIS_MIT,
+#ifdef GD_SWEEP
+    AXIS_SWEEP = 6,
+#endif
     AXIS_ENCODER_CALIB = 4, AXIS_OFFLINE_IDENT, // wire value 3 retired
 } axis_state_t;
 
@@ -90,7 +93,7 @@ typedef struct {
     float motor_c;                       // 电机温度 (°C)
     float driver_c;                      // 驱动器温度 (°C)
     axis_phase_current_t current_offset; // 本次上电测得的三相零偏 (A)
-    float kt_nm_a;                       // 1 A 查表值折算的参考力矩常数 (N·m/A)，相电流峰值
+    float kt_nm_a;                       // 关节端参考力矩常数 (N·m/A)，q 轴峰值电流
     float position_rad;
     float speed_rad_s;
     float vbus_v;
@@ -156,7 +159,7 @@ static inline void axis_fast_loop(void)
 bool axis_collect(void);
 void axis_publish(const axis_cmd_t *cmd, bool accept_result);
 
-// 校验只读视图，标量候选和运行配置使用同一套跨字段约束。力矩表不参与标量编辑。
+// 校验只读视图，标量候选和运行配置使用同一套跨字段约束。
 typedef struct {
     const axis_cfg_t *axis;
     const axis_current_cfg_t *current;

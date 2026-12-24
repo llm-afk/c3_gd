@@ -1,143 +1,191 @@
-#pragma once
-// GD32C10x DMA request mapping. DMA0 CH0 stays dedicated to ADC0.
-// SPI0: DMA0 CH1/2, SPI2: DMA1 CH0/1. RX then TX in each pair.
-typedef struct { uint32_t dma, rx, spi; } lane_t;
-static const lane_t primary = {DMA0, 1, SPI0}, secondary = {DMA1, 0, SPI2};
+// TIMER3 CH1/CH2 -> DMA0 CH3/4 -> GPIOA/B atomic set/reset.
+// Same 120 MHz clock as TIMER0. Event mode starts both counters at first TRGO.
+// Anchor slots to the next ADC trigger. A and C precede B. No software CS edges during scans.
+#ifndef GD_AB_GAP_SLOTS
+#define GD_AB_GAP_SLOTS 2
+#endif
+enum { SLOT=500, SLOTS=2*GD_TOP/SLOT, EDGE=40, B_SLOT=SLOTS-6, WIDTH=3, A_SLOT=B_SLOT-WIDTH-GD_AB_GAP_SLOTS,
+       A_ON=A_SLOT*SLOT+EDGE, B_ON=B_SLOT*SLOT+EDGE,
+       SETUP=160, FINISH=B_ON+WIDTH*SLOT+160, AUX_AT=2*GD_TOP-3800 };
+_Static_assert(2*GD_TOP==SLOTS*SLOT, "retime DMA schedule if PWM changes");
+_Static_assert(GD_AB_GAP_SLOTS>=1 && GD_AB_GAP_SLOTS<=3, "A to B release time");
+_Static_assert(AUX_AT+3*68*6<FINISH && FINISH<SLOTS*SLOT,"ADC and decode budget");
+static const uint32_t cs_ab[SLOTS] = {
+#if GD_KTH_ENABLE_A
+    [A_SLOT]=(uint32_t)GPIO_PIN_4<<16, [A_SLOT+WIDTH]=GPIO_PIN_4,
+#endif
+    [B_SLOT]=(uint32_t)GPIO_PIN_15<<16, [B_SLOT+WIDTH]=GPIO_PIN_15
+};
+static const uint32_t cs_c[SLOTS] = {
+    [A_SLOT]=(uint32_t)GPIO_PIN_6<<16, [A_SLOT+WIDTH]=GPIO_PIN_6
+};
 static volatile uint16_t words[KTH_COUNT][2];
 static uint16_t zero_word;
-static uint32_t start_cycles[KTH_COUNT];
-static volatile unsigned pending;
-static volatile bool cancelled; // deadline IRQ can preempt a pending-mask update
-enum { ALL_PENDING = (1u << KTH_COUNT) - 1u };
+static uint32_t stamp[KTH_COUNT];
+static unsigned launched, received;
+static volatile bool stopped;
+static volatile unsigned scan_ready;
+static kth_sample_t prepared;
+volatile uint32_t kth_missed[3], kth_cs_errors, kth_start_max[3], kth_late[3];
 
-static void release_cs(unsigned i)
+static void cs_stream(unsigned n, uint32_t port, const uint32_t *seq)
 {
-    GPIO_BOP(devices[i].port) = devices[i].cs;
+    DMA_CHCTL(DMA0,n)=0;
+    DMA_CHPADDR(DMA0,n)=(uintptr_t)&GPIO_BOP(port);
+    DMA_CHMADDR(DMA0,n)=(uintptr_t)seq;
+    DMA_CHCNT(DMA0,n)=SLOTS;
+    DMA_CHCTL(DMA0,n)=DMA_CHXCTL_DIR|DMA_CHXCTL_CMEN|DMA_CHXCTL_MNAGA|
+        DMA_PERIPHERAL_WIDTH_32BIT|DMA_MEMORY_WIDTH_32BIT|DMA_PRIORITY_HIGH|DMA_CHXCTL_CHEN;
 }
 
-static void lane_stop(const lane_t *l)
+static void stop_lane(unsigned spi, unsigned dma, unsigned rx)
 {
-    SPI_CTL1(l->spi) &= ~(SPI_CTL1_DMAREN | SPI_CTL1_DMATEN);
-    DMA_CHCTL(l->dma,l->rx+1) = 0;
-    DMA_CHCTL(l->dma,l->rx) = 0;
-    DMA_INTC(l->dma) = 0xffu << (4*l->rx);
+    SPI_CTL1(spi) &= ~(SPI_CTL1_DMAREN|SPI_CTL1_DMATEN);
+    DMA_CHCTL(dma,rx)=0;
+    DMA_CHCTL(dma,rx+1)=0;
+    DMA_INTC(dma)=0xffu<<(4*rx);
 }
 
 void kth_dma_abort(void)
 {
-    cancelled = true;
-    pending = 0;
-    gap_cancel();
-    lane_stop(&primary);
-    lane_stop(&secondary);
-    for (unsigned i=0; i<KTH_COUNT; ++i) release_cs(i);
+    stopped=true;
+    TIMER_DMAINTEN(TIMER2)=0;
+    TIMER_DMAINTEN(TIMER3)=0;
+    TIMER_SMCFG(TIMER3)=0;
+    TIMER_CTL0(TIMER3)=0;
+    DMA_CHCTL(DMA0,3)=DMA_CHCTL(DMA0,4)=0;
+    stop_lane(SPI0,DMA0,1);
+    stop_lane(SPI2,DMA1,0);
+    GPIO_BOP(GPIOA)=GPIO_PIN_4|GPIO_PIN_15;
+    GPIO_BOP(GPIOB)=GPIO_PIN_6;
+}
+
+static void init_lane(unsigned spi, unsigned dma, unsigned rx)
+{
+    stop_lane(spi,dma,rx);
+    DMA_CHPADDR(dma,rx)=DMA_CHPADDR(dma,rx+1)=(uintptr_t)&SPI_DATA(spi);
+    DMA_CHMADDR(dma,rx+1)=(uintptr_t)&zero_word;
 }
 
 void kth_dma_init(void)
 {
-    gap_init();
     rcu_periph_clock_enable(RCU_DMA0);
     rcu_periph_clock_enable(RCU_DMA1);
-    kth_dma_abort();
-    const IRQn_Type irq[] = {DMA0_Channel1_IRQn,DMA0_Channel2_IRQn,
-                             DMA1_Channel0_IRQn,DMA1_Channel1_IRQn};
-    for (unsigned i=0; i<4; ++i) {
-        NVIC_ClearPendingIRQ(irq[i]);
-        NVIC_SetPriority(irq[i],1);
-        NVIC_EnableIRQ(irq[i]);
-    }
+    rcu_periph_clock_enable(RCU_TIMER3);
+#ifdef GD_CONSOLE
+    // Hardware has already been checked idle by the storage worker.
+    scan_ready=launched=received=0;
+    stopped=false;
+#endif
+    init_lane(SPI0,DMA0,1);
+    init_lane(SPI2,DMA1,0);
+    timer_deinit(TIMER3);
+    TIMER_CAR(TIMER3)=SLOT-1;
+    TIMER_CH1CV(TIMER3)=TIMER_CH2CV(TIMER3)=EDGE;
+    TIMER_SWEVG(TIMER3)=TIMER_SWEVG_UPG;
+    TIMER_INTF(TIMER3)=0;
+    DMA_INTC(DMA0)=0xff000u;
+    cs_stream(3,GPIOA,cs_ab);
+    cs_stream(4,GPIOB,cs_c);
+    TIMER_DMAINTEN(TIMER3)=TIMER_DMAINTEN_CH1DEN|TIMER_DMAINTEN_CH2DEN;
+    TIMER_SMCFG(TIMER3)=TIMER_SMCFG_TRGSEL_ITI0|TIMER_SLAVE_MODE_EVENT;
+    TIMER_CH0CV(TIMER2)=AUX_AT;
+    TIMER_CH1CV(TIMER2)=A_ON+SETUP;
+    TIMER_CH2CV(TIMER2)=B_ON+SETUP;
+    TIMER_CH3CV(TIMER2)=FINISH;
+    TIMER_INTF(TIMER2)=0;
+    TIMER_DMAINTEN(TIMER2)=TIMER_DMAINTEN_CH1IE|TIMER_DMAINTEN_CH2IE|TIMER_DMAINTEN_CH3IE;
+    NVIC_SetPriority(TIMER2_IRQn,1);
+    NVIC_ClearPendingIRQ(TIMER2_IRQn);
+    NVIC_EnableIRQ(TIMER2_IRQn);
 }
 
-static void launch(const lane_t *l, unsigned i)
+static void launch(unsigned i, unsigned spi, unsigned dma, unsigned rx, unsigned edge)
 {
-    const unsigned rx=l->rx, tx=rx+1;
-    const uint32_t dma=l->dma;
-    const uint32_t ctl=DMA_PERIPHERAL_WIDTH_16BIT | DMA_MEMORY_WIDTH_16BIT |
-                       DMA_PRIORITY_HIGH | DMA_CHXCTL_ERRIE | DMA_CHXCTL_CHEN;
-    DMA_CHPADDR(dma,rx) = DMA_CHPADDR(dma,tx) = (uintptr_t)&SPI_DATA(l->spi);
-    DMA_CHMADDR(dma,rx) = (uintptr_t)words[i];
-    DMA_CHMADDR(dma,tx) = (uintptr_t)&zero_word;
-    DMA_CHCNT(dma,rx) = DMA_CHCNT(dma,tx) = 2;
-    DMA_CHCTL(dma,rx) = ctl | DMA_CHXCTL_MNAGA | DMA_CHXCTL_FTFIE;
-    DMA_CHCTL(dma,tx) = ctl | DMA_CHXCTL_DIR;
-    if (cancelled) return;
-    GPIO_BC(devices[i].port) = devices[i].cs;
-    interval();
-    if (cancelled) return;
-    start_cycles[i] = kth_cycles();
-    SPI_CTL1(l->spi) |= SPI_CTL1_DMAREN;
-    SPI_CTL1(l->spi) |= SPI_CTL1_DMATEN;
+    const unsigned tx=rx+1;
+    // collect() normally leaves both channels disabled. Recover a missed
+    // collection without reprogramming a live descriptor.
+    if ((DMA_CHCTL(dma,rx)|DMA_CHCTL(dma,tx))&DMA_CHXCTL_CHEN)
+        stop_lane(spi,dma,rx);
+    if (SPI_STAT(spi)&(SPI_STAT_TRANS|SPI_STAT_CONFERR)) return;
+    // Drain a leftover word after an interrupted transfer (DATA then STAT).
+    if (SPI_STAT(spi)&(SPI_STAT_RBNE|SPI_STAT_RXORERR)) {
+        (void)SPI_DATA(spi); (void)SPI_STAT(spi);
+    }
+    unsigned ctl=DMA_PERIPHERAL_WIDTH_16BIT|DMA_MEMORY_WIDTH_16BIT|DMA_PRIORITY_HIGH;
+    DMA_CHMADDR(dma,rx)=(uintptr_t)words[i];
+    DMA_CHCNT(dma,rx)=DMA_CHCNT(dma,tx)=2;
+    DMA_CHCTL(dma,rx)=ctl|DMA_CHXCTL_MNAGA|DMA_CHXCTL_CHEN;
+    DMA_CHCTL(dma,tx)=ctl|DMA_CHXCTL_DIR|DMA_CHXCTL_CHEN;
+    const unsigned ab=GPIO_OCTL(GPIOA)&(GPIO_PIN_4|GPIO_PIN_15);
+    const bool selected=i==KTH_C ? !(GPIO_OCTL(GPIOB)&GPIO_PIN_6) :
+        ab==(i==KTH_A ? GPIO_PIN_15 : GPIO_PIN_4);
+    // 512 ticks of SCK plus 1 us hold and bus/arbitration margin.
+    unsigned elapsed=TIMER_CNT(TIMER2)-edge;
+    if (elapsed>=SETUP && elapsed<WIDTH*SLOT && elapsed-SETUP>kth_start_max[i])
+        kth_start_max[i]=elapsed-SETUP;
+    if (elapsed<SETUP || elapsed>WIDTH*SLOT-800u) ++kth_late[i];
+    if (stopped || !selected || elapsed<SETUP || elapsed>WIDTH*SLOT-800u) {
+        stop_lane(spi,dma,rx);
+        return;
+    }
+    stamp[i]=kth_cycles();
+    SPI_CTL1(spi)|=SPI_CTL1_DMAREN|SPI_CTL1_DMATEN;
+    launched|=1u<<i;
+    if (stopped) stop_lane(spi,dma,rx);
 }
 
-static void fail_frame(void)
+static void collect(unsigned i,unsigned spi,unsigned dma,unsigned rx)
 {
-    kth_dma_abort();
-    gd_encoder_done(false);
+    unsigned flags=(DMA_INTF(dma)>>(4*rx))&255;
+    if ((launched&(1u<<i)) && (flags&0xaau)==0x22u &&
+        !DMA_CHCNT(dma,rx) && !DMA_CHCNT(dma,rx+1) &&
+        !(SPI_STAT(spi)&(SPI_STAT_TRANS|SPI_STAT_RBNE|SPI_STAT_RXORERR|SPI_STAT_CONFERR)))
+        received|=1u<<i;
+    stop_lane(spi,dma,rx);
 }
 
-void kth_dma_start(void)
+void TIMER2_IRQHandler(void)
 {
-    const unsigned bad=SPI_STAT_RBNE | SPI_STAT_TRANS | SPI_STAT_CONFERR | SPI_STAT_RXORERR;
-    if (pending || ((SPI_STAT(SPI0) | SPI_STAT(SPI2)) & bad)) {
-        fail_frame();
-        return;
+    const unsigned events=TIMER_INTF(TIMER2)&(TIMER_INTF_CH1IF|TIMER_INTF_CH2IF|TIMER_INTF_CH3IF);
+    TIMER_INTF(TIMER2)=~events;
+    if (stopped) return;
+    if (events&TIMER_INTF_CH1IF) {
+        launched=received=0;
+        if (GD_KTH_ENABLE_A) launch(KTH_A,SPI0,DMA0,1,A_ON);
+        launch(KTH_C,SPI2,DMA1,0,A_ON);
     }
-    cancelled = false;
-    pending = ALL_PENDING;
-    launch(&primary,KTH_A);
-    launch(&secondary,KTH_C);
-}
-
-// RX completion means both halfwords arrived. Allow the final clock to idle
-// before releasing CS. All DMA handlers and the launch IRQ serialize at level 1.
-static void finish_lane(const lane_t *l, unsigned i)
-{
-    const unsigned flags = (DMA_INTF(l->dma) >> (4*l->rx)) & 0xffu;
-    if (!pending) return;
-    if (flags & (DMA_FLAG_ERR | (DMA_FLAG_ERR<<4))) {
-        fail_frame();
-        return;
+    if (events&TIMER_INTF_CH2IF) {
+        if (GD_KTH_ENABLE_A) collect(KTH_A,SPI0,DMA0,1);
+        launch(KTH_B,SPI0,DMA0,1,B_ON);
     }
-    if (!(flags & DMA_FLAG_FTF)) return;
-    if (!(pending & (1u<<i)) || !(flags & (DMA_FLAG_FTF<<4)) ||
-        DMA_CHCNT(l->dma,l->rx) || DMA_CHCNT(l->dma,l->rx+1)) {
-        fail_frame();
-        return;
-    }
-    lane_stop(l);
-    interval();
-    if (SPI_STAT(l->spi) & (SPI_STAT_TRANS | SPI_STAT_CONFERR | SPI_STAT_RXORERR | SPI_STAT_RBNE)) {
-        fail_frame();
-        return;
-    }
-    release_cs(i);
-    pending &= ~(1u<<i);
-    if (cancelled) {
-        pending = 0;
-        return;
-    }
-    if (i==KTH_A && pending) {
-        gap_start();
-        if (cancelled) gap_cancel();
-    } else if (!pending) {
+    if (events&TIMER_INTF_CH3IF) {
+        collect(KTH_B,SPI0,DMA0,1);
+        collect(KTH_C,SPI2,DMA1,0);
+        if (TIMER_CNT(TIMER2)<FINISH || (DMA_INTF(DMA0)&0x88000u)) received=0;
+        kth_decode(&prepared,words,stamp,received);
+        launched=received=0;
         __DMB();
-        gd_encoder_done(true);
+        scan_ready=1;
     }
 }
 
-void TIMER5_IRQHandler(void)
+// The ADC consumer never waits. A single failed channel can hold its last
+// good sample for one period. The raw diagnostics always report freshness.
+void kth_dma_take(kth_sample_t *out)
 {
-    if (!gap_elapsed() || cancelled || (pending & 3u) != (1u<<KTH_B)) return;
-    launch(&primary,KTH_B);
-    if (cancelled) kth_dma_abort();
-}
-
-void DMA0_Channel1_IRQHandler(void) { finish_lane(&primary,(pending & 1u) ? KTH_A : KTH_B); }
-void DMA1_Channel0_IRQHandler(void) { finish_lane(&secondary,KTH_C); }
-void DMA0_Channel2_IRQHandler(void) { if (pending) fail_frame(); }
-void DMA1_Channel1_IRQHandler(void) { if (pending) fail_frame(); }
-
-void kth_dma_publish(kth_sample_t *sample)
-{
-    kth_decode(sample, words, start_cycles);
+    const unsigned flags=DMA_INTF(DMA0)>>12;
+    DMA_INTC(DMA0)=0xff000u;
+    if ((flags&0xaau)!=0x22u) { ++kth_cs_errors; scan_ready=0; }
+    if (!scan_ready) {
+        prepared=*out;
+        kth_decode(&prepared,words,stamp,0);
+    }
+    scan_ready=0;
+    for (unsigned i=0;i<3;i++) {
+        if (prepared.channel[i].status==KTH_TIMEOUT) ++kth_missed[i];
+        prepared.channel[i].axis=out->channel[i].axis;
+        prepared.channel[i].config_status=out->channel[i].config_status;
+    }
+    *out=prepared;
 }

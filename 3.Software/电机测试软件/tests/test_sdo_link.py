@@ -13,7 +13,8 @@ from app.communication.protocol import ACK, command_bytes, target_bytes
 
 
 class ScriptedBus:
-    def __init__(self, responses):
+    def __init__(self, responses, receipts=()):
+        self.receipts = deque(receipts)
         self.responses = deque(responses)
         self.rx = deque()
         self.tx = mp.Queue()
@@ -28,11 +29,22 @@ class ScriptedBus:
             self.mit_writes.value += 1
             self.last_pdo = frame.data
             self.rx.append(Frame(0x191, bytes(20)))
+        elif frame.can_id == 0x601 and frame.data == sdo.read_request(0x211E):
+            if self.receipts:
+                state, serial = self.receipts.popleft()
+                if state is None:
+                    return
+            else:
+                state, serial = 2, self.ticket
+            self.rx.append(Frame(0x581,bytes.fromhex("43 1e 21 00")+bytes([self.code,state,serial,0])))
         elif frame.can_id == 0x401:
             self.trace_reads.value += 1  # deliberately silent old firmware
         else:
             if frame.can_id == 0x601 and frame.data[0] == 0x40 and any(f and f.can_id == 0x581 for f in self.rx):
                 raise AssertionError("new read before pending response was consumed")
+            if frame.data[:4] == bytes.fromhex("2b 02 20 00"):
+                self.code = frame.data[4]
+                self.ticket = getattr(self,"ticket",0)+1
             self.tx.put((frame, perf_counter(), self.last_pdo))
             if self.responses:
                 self.rx.extend(self.responses.popleft())
@@ -45,8 +57,8 @@ class ScriptedBus:
 
 
 class ParameterLinkTests(unittest.TestCase):
-    def start(self, *responses):
-        self.bus = ScriptedBus(responses)
+    def start(self, *responses, receipts=()):
+        self.bus = ScriptedBus(responses, receipts)
         self.link = Link((0,) * 5, factory=self.bus, node=1)
         self.link.start()
         self.addCleanup(self.stop)
@@ -119,6 +131,31 @@ class ParameterLinkTests(unittest.TestCase):
         with self.assertRaises(sdo.Rejected):
             sdo.decode_response(write, denied)
 
+    def test_stale_success_then_rejected_same_command(self):
+        ack = [Frame(0x581, ACK)]
+        self.start(ack, ack, receipts=[(2,1), (2,1), (6,2), (4,2)])
+        for expected in ("失能已生效", "失能请求被拒绝"):
+            self.link.request(DISABLE)
+            self.sent(command_bytes(DISABLE))
+            self.assertEqual(self.event("done"), expected)
+
+    def test_rejected_ident_does_not_read_prior_trace(self):
+        ack = [Frame(0x581, ACK)]
+        self.start(ack, ack, receipts=[(6,1), (4,1)])
+        self.link.request(0xF2)
+        self.sent(command_bytes(0xF2))
+        self.assertEqual(self.event("done"), "电机参数辨识请求被拒绝")
+        self.assertEqual(self.bus.trace_reads.value, 0)
+        self.link.request(DISABLE)
+        self.sent(command_bytes(DISABLE))
+        self.assertEqual(self.event("done"), "失能已生效")
+
+    def test_receipt_timeout_never_resends_command(self):
+        self.start([Frame(0x581, ACK)], receipts=[(None,0)]*40)
+        self.link.request(3)
+        self.sent(command_bytes(3))
+        self.assertIn("执行回执超时", self.event("done"))
+
     def test_raw_enable_preserves_word_target_and_shutdown(self):
         status = bytes.fromhex("4b 02 20 00 00 00 00 00")
         self.start([Frame(0x581, status), Frame(0x581, ACK)], [Frame(0x581, ACK)])
@@ -131,7 +168,7 @@ class ParameterLinkTests(unittest.TestCase):
             self.assertEqual(self.event("sdo"), (request, ACK))
         self.link.closing.set()
         self.sent(command_bytes(DISABLE))
-        self.assertEqual(self.event("done"), "失能请求已受理")
+        self.assertEqual(self.event("done"), "失能已生效")
 
     def test_trace_timeout_and_priority_disable(self):
         self.start([Frame(0x581, ACK)], [Frame(0x581, ACK)])
@@ -145,7 +182,7 @@ class ParameterLinkTests(unittest.TestCase):
         self.assertEqual(before,self.bus.mit_writes.value)
         self.link.request(DISABLE)
         self.sent(command_bytes(DISABLE))
-        self.assertEqual(self.event("done"),"失能请求已受理")
+        self.assertEqual(self.event("done"),"失能已生效")
         self.assertIn("message",self.event("trace")[1])
         self.assertEqual(self.event("trace_mode"),0)
         sleep(.05)
@@ -240,7 +277,7 @@ class ParameterLinkTests(unittest.TestCase):
         # Cancellation has no failed read. Only an actual timeout emits a missing reply.
         self.assertEqual(self.event("scan_done"), "cancelled")
         if disable:
-            self.assertEqual(self.event("done"), "失能请求已受理")
+            self.assertEqual(self.event("done"), "失能已生效")
 
     def test_disable_preempts_scan(self):
         self.check_scan_cancel(disable=True)
@@ -268,7 +305,7 @@ class ParameterLinkTests(unittest.TestCase):
         stop = self.sent(bytes.fromhex("2b 02 20 00 02 00 00 00"))
         self.assertLess(stop - start, .25)
         self.assertEqual(self.event("sdo"), (request, None))
-        self.assertEqual(self.event("done"), "失能请求已受理")
+        self.assertEqual(self.event("done"), "失能已生效")
 
 
 if __name__ == "__main__":

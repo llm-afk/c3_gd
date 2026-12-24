@@ -1,5 +1,8 @@
 #include "sys_fault.h"
 #include "sys_led.h"
+#ifdef GD_CONSOLE
+#include "gd_board.h"
+#endif
 
 sys_fault_status_t sys_fault_status;
 
@@ -36,7 +39,14 @@ uint32_t sys_fault_take_stop(void)
 sys_errors_t sys_fault_read(bool calibrated)
 {
     // 系统位随条件解除，保持现有 PDO/SDO 对两个位图的约定。
-    const uint32_t mask = (calibrated ? 0u : UNCALIBRATED) | (can_timeout ? LINK_LOST : 0u);
+#ifdef GD_CONSOLE
+    calibrated = false; // A stored seal cannot validate unresolved encoder geometry.
+#endif
+    uint32_t mask = (calibrated ? 0u : UNCALIBRATED) | (can_timeout ? LINK_LOST : 0u);
+#ifdef GD_CONSOLE
+    if (gd_stage==4) mask |= AXIS_FAULT_BIT(AXIS_FAULT_ADC_INIT);
+    if (gd_stage==5) mask |= AXIS_FAULT_BIT(axis_ops.read_pwm_trip() ? axis_ops.read_pwm_trip() : AXIS_FAULT_PWM_DEADLINE);
+#endif
     const uint32_t active = axis_fb.fault_active | mask;
     const uint32_t latched = axis_fb.fault_latched | mask;
     const uint32_t bits = active | latched;
@@ -49,7 +59,13 @@ sys_errors_t sys_fault_read(bool calibrated)
 
 bool sys_fault_allows(sys_errors_t errors, axis_state_t state)
 {
+#ifdef GD_CONSOLE
+    const uint32_t allowed = (state == AXIS_OFFLINE_IDENT || state == AXIS_IDLE) ? UNCALIBRATED : 0u;
+#elif defined(GD_SWEEP)
+    const uint32_t allowed = state == AXIS_SWEEP ? UNCALIBRATED : 0u;
+#else
     const uint32_t allowed = state == AXIS_ENCODER_CALIB ? UNCALIBRATED : 0u;
+#endif
     return !(sys_error_bits(errors) & ~allowed);
 }
 
