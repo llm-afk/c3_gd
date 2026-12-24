@@ -1,0 +1,1917 @@
+diff --git a/c3_app/app/com_can.c b/c3_app/app/com_can.c
+index 27c1a9f..22eb8cb 100644
+--- a/c3_app/app/com_can.c
++++ b/c3_app/app/com_can.c
+@@ -1,5 +1,8 @@
+ #include <stdatomic.h>
+ #include "com_can.h"
++#ifdef GD_CONSOLE
++#include "gd_console_ident.h"
++#endif
+ #include "axis_trace.h"
+ #include "axis_resistance.h"
+ #include "sys_control.h"
+@@ -90,13 +93,11 @@ static void handle_sdo(com_can_frame_t *frame, uint16_t node)
+ 
+     const uint16_t index = frame->data[1] | (uint16_t)frame->data[2] << 8;
+     frame->can_id = MSG_ID_SDO_SRV + node;
+-    const bool config = index != OD_CONTROL && index != OD_SAVE && frame->data[0] != CS_R;
+     if (waiting_config && index != OD_CONTROL && frame->data[0] != CS_R) {
+         frame->data[0] = CS_ERR;
+         memset(frame->data + 4, 0, 4);
+     } else {
+-        od_exchange(frame->data);
+-        if (config && frame->data[0] == CS_W_ACK) {
++        if (od_exchange(frame->data)) {
+             pending_config = *frame;
+             waiting_config = true;
+             complete_config();
+@@ -125,6 +126,9 @@ static bool trace_page(uint8_t *d)
+     unsigned count = meta & 65535u, stage = (meta >> 16) & 255u;
+     if (cal && !(stage & 0x30)) count = 0; // wait for direction
+     if (count > (cal ? CAL_SAMPLES : IDENT_SAMPLES) || start > count) return false;
++#ifdef GD_CONSOLE
++    if (!cal && sys_fb.op[OP_IDENT]==OP_RUNNING) gd_ident_ping();
++#endif
+     unsigned size = count - start;
+     const unsigned offset = live ? 40u : 32u;
+     const unsigned capacity = (64u-offset)/(cal ? 2u : 4u);
+diff --git a/c3_app/app/main.c b/c3_app/app/main.c
+index 8b7f142..55360a0 100644
+--- a/c3_app/app/main.c
++++ b/c3_app/app/main.c
+@@ -28,10 +28,24 @@ static void main_task(void *argument)
+         sys_can_tick(xTaskGetTickCount());
+         taskEXIT_CRITICAL();
+ #ifdef C3_GD
++#ifdef GD_CONSOLE
++        // After flash stalls, two kernel ticks can arrive less than one
++        // ADC period apart. Only idle IAP may wait, never fabricate freshness.
++        static unsigned published_seq;
++        if (sys_update_state()!=UPDATE_IDLE && gd_stage==3 && !axis_ops.read_pwm_state() &&
++            gd_diag[0]==published_seq) {
++            unsigned start=DWT->CYCCNT;
++            for(unsigned i=0; i<4000 && gd_diag[0]==published_seq &&
++                DWT->CYCCNT-start<18000u; ++i) __NOP();
++        }
++#endif
+         gd_check_sampling();
+         sys_led_tick(xTaskGetTickCount());
+ #endif
+         sys_loop();
++#ifdef GD_CONSOLE
++        published_seq=gd_diag[0];
++#endif
+ #ifdef C3_BENCH_RTT
+         bench_sample();
+ #endif
+diff --git a/c3_app/app/od.c b/c3_app/app/od.c
+index d058e88..4e3c205 100644
+--- a/c3_app/app/od.c
++++ b/c3_app/app/od.c
+@@ -1,6 +1,10 @@
+ #include "od.h"
++#ifdef GD_SWEEP
++#include "gd_sweep.h"
++#endif
+ #ifdef C3_GD
+ #include "gd_board.h"
++#include "kth_window.h"
+ #endif
+ #include "sys_params.h"
+ #include "sys_control.h"
+@@ -24,7 +28,17 @@ static const OD_entry_t *find_entry(uint16_t index)
+ uint8_t OD_read(uint16_t idx, uint8_t *data)
+ {
+ #ifdef C3_GD
++#ifdef GD_SWEEP
++    uint32_t word;
++    if (gd_sweep_read(idx,&word)) { memcpy(data,&word,4); return CS_R_ACK_4; }
++#endif
+     // Read-only contiguous words. Each volatile load is one aligned snapshot.
++    if (idx >= 0x2615 && idx <= 0x261e) {
++        uint32_t value = kth_window_word(idx);
++        memcpy(data, &value, 4);
++        return CS_R_ACK_4;
++    }
++    if (idx==0x2614) { uint32_t word=gd_gate_failure; memcpy(data,&word,4); return CS_R_ACK_4; }
+     if (idx >= 0x2600 && idx <= 0x2613) {
+         _Static_assert(sizeof gd_diag / sizeof gd_diag[0] == 19, "GD diagnostic range");
+         uint32_t word = idx == 0x2613 ? gd_stage : gd_diag[idx - 0x2600];
+@@ -56,6 +70,15 @@ uint8_t od_write(uint16_t idx, uint8_t *data, uint8_t size)
+ {
+     const OD_entry_t *entry = find_entry(idx);
+     bool ok = false;
++#ifdef GD_SWEEP
++    if (idx>=0x2620 && idx<=0x2628 && size==4) {
++        uint32_t word;
++        memcpy(&word,data,4);
++        ok=gd_sweep_write(idx,word);
++        memset(data,0,4);
++        return ok ? CS_W_ACK : CS_ERR;
++    }
++#endif
+     if (entry && (entry->attribute & ATTR_W) && size == entry->datasize) {
+         if (entry->attribute & ATTR_PARAM) ok = sys_write_config(entry->obj, data, entry->datasize);
+         else if (entry->update_func) ok = entry->update_func(data);
+@@ -71,7 +94,7 @@ uint8_t od_write(uint16_t idx, uint8_t *data, uint8_t size)
+ }
+ 
+ // Expedited SDO, subindex zero. ODList defines all accessible objects.
+-void od_exchange(uint8_t d[8])
++bool od_exchange(uint8_t d[8])
+ {
+     const uint16_t idx = d[1] | ((uint16_t)d[2] << 8);
+     uint8_t cs = CS_ERR;
+@@ -82,4 +105,8 @@ void od_exchange(uint8_t d[8])
+     }
+     if (cs == CS_ERR) memset(d + 4, 0, 4);
+     d[0] = cs;
++    if (cs != CS_W_ACK) return false;
++    const OD_entry_t *entry = find_entry(idx);
++    return entry && (entry->attribute & ATTR_PARAM);
++
+ }
+diff --git a/c3_app/app/od.h b/c3_app/app/od.h
+index 97d9ef6..440cd45 100644
+--- a/c3_app/app/od.h
++++ b/c3_app/app/od.h
+@@ -29,7 +29,8 @@ extern const size_t ODObjsCount;
+ 
+ enum { OD_STATUS_BYTES = 32 };
+ void od_pack_status(uint8_t data[OD_STATUS_BYTES]);
+-void od_exchange(uint8_t frame[8]);
++// True only for a successful write requiring a deferred Flash ACK.
++bool od_exchange(uint8_t frame[8]);
+ uint8_t OD_read(uint16_t idx, uint8_t *data);
+ uint8_t od_write(uint16_t idx, uint8_t *data, uint8_t size);
+ 
+diff --git a/c3_app/app/od_table.c b/c3_app/app/od_table.c
+index a022b44..e93b7d7 100644
+--- a/c3_app/app/od_table.c
++++ b/c3_app/app/od_table.c
+@@ -77,6 +77,18 @@ static bool word(uint8_t *data, uint32_t value)
+     return true;
+ }
+ 
++#ifdef GD_CONSOLE
++static bool joint_status(uint8_t *d) {
++    const axis_encoder_fb_t *e=&axis_fb.encoder;
++    return word(d,(e->pair.fresh&3u) | (e->pair.secondary_fresh?4u:0u) |
++        (e->sec_valid?8u:0u) | (e->pri_valid?16u:0u));
++}
++static bool joint_ab(uint8_t *d) {
++    return word(d,axis_fb.encoder.pair.a | ((uint32_t)axis_fb.encoder.pair.b<<16));
++}
++static bool joint_c(uint8_t *d) { return word(d,axis_fb.encoder.sec_raw); }
++#endif
++static bool receipt_read(uint8_t *d) { return word(d, sys_action_receipt()); }
+ static bool fault(uint8_t *d) { return word(d, sys_errors().primary); }
+ static bool active(uint8_t *d) { return word(d, sys_errors().active); }
+ static bool latched(uint8_t *d) { return word(d, sys_errors().latched); }
+@@ -143,6 +155,12 @@ const OD_entry_t ODList[] = {
+     {0x211B,       4, ATTR_RAM | ATTR_R,      &sys_fb.identified.flux_wb,                 NULL},
+     {0x211C,       4, ATTR_RAM | ATTR_R,      &sys_fb.calibration_result,                 NULL},
+     {0x211D,       4, ATTR_RAM | ATTR_R,      &sys_fb.zero_result,                        NULL},
++    {0x211E,       4, ATTR_RAM | ATTR_R,      NULL,                                       receipt_read},
++#ifdef GD_CONSOLE
++    {0x211F, 4, ATTR_RAM | ATTR_R, NULL, joint_status},
++    {0x2120, 4, ATTR_RAM | ATTR_R, NULL, joint_ab},
++    {0x2121, 4, ATTR_RAM | ATTR_R, NULL, joint_c},
++#endif
+     {0x2200,       4, ATTR_PARAM | ATTR_RW,   &axis_current_cfg.current_limit_a,          NULL},
+     {0x2201,       4, ATTR_PARAM | ATTR_RW,   &axis_current_cfg.modulation,               NULL},
+     {0x2202,       4, ATTR_PARAM | ATTR_RW,   &axis_current_cfg.id_bw_hz,                 NULL},
+diff --git a/c3_app/app/sys_control.c b/c3_app/app/sys_control.c
+index d405dad..f33cf3a 100644
+--- a/c3_app/app/sys_control.c
++++ b/c3_app/app/sys_control.c
+@@ -1,4 +1,7 @@
+ #include "sys_update.h"
++#ifdef GD_SWEEP
++#include "gd_sweep.h"
++#endif
+ #include "sys_control.h"
+ #include "sys_params.h"
+ #include "FreeRTOS.h"
+@@ -34,6 +37,9 @@ typedef struct {
+ 
+ // 一次性命令只在这里映射到状态。有完成回执的动作才占用 op 槽。
+ static const action_entry_t actions[] = {
++#ifdef GD_SWEEP
++    {SYS_SWEEP, AXIS_SWEEP, AXIS_TASK_NONE, OP_COUNT, PARAM_COUNT},
++#endif
+     {SYS_ENABLE,    AXIS_MIT,           AXIS_TASK_NONE,          OP_COUNT, PARAM_COUNT},
+     {SYS_DISABLE,   AXIS_IDLE,          AXIS_TASK_NONE,          OP_COUNT, PARAM_COUNT},
+     {SYS_CLEAR,     AXIS_INIT,          AXIS_TASK_NONE,          OP_COUNT, PARAM_COUNT},
+@@ -50,6 +56,17 @@ static const action_entry_t *find_action(sys_action_t action)
+ }
+ 
+ static const action_entry_t *queued;
++// 仅在任务临界区更新。后续命令覆盖回执，旧任务仍通过独立 op 结算。
++static struct {
++    uint16_t ticket;
++    uint8_t code, status;
++    uint32_t sequence;
++} receipt;
++
++uint32_t sys_action_receipt(void)
++{
++    return ((uint32_t)receipt.ticket << 16) | ((uint32_t)receipt.status << 8) | receipt.code;
++}
+ static struct {
+     const action_entry_t *entry;
+     uint32_t sequence;
+@@ -211,7 +228,10 @@ static bool idle_acknowledged(void)
+ // A latched error need not be cleared for IAP. Never waive the physical bridge checks.
+ bool sys_update_idle(void)
+ {
+-    return idle_acknowledged() && !(axis_fb.fault_active & AXIS_FAULT_BIT(AXIS_FAULT_VBUS));
++    const uint32_t unsafe = AXIS_FAULT_BIT(AXIS_FAULT_UNDERVOLTAGE) |
++                            AXIS_FAULT_BIT(AXIS_FAULT_OVERVOLTAGE) |
++                            AXIS_FAULT_BIT(AXIS_FAULT_ADC_INIT);
++    return idle_acknowledged() && !(axis_fb.fault_active & unsafe);
+ }
+ 
+ bool sys_idle_confirmed(void)
+@@ -219,10 +239,25 @@ bool sys_idle_confirmed(void)
+     return idle_acknowledged() && !axis_fb.fault_latched;
+ }
+ 
+-// 接收时和消费时均复核运行许可。失能始终优先。
+-static bool action_ready(const action_entry_t *request)
++// 执行许可仅由主任务在消费时判断。
++bool sys_action_ready(sys_action_t action)
+ {
++    const action_entry_t *request = find_action(action);
++    if (!request) return false;
++    if (action == SYS_DISABLE) return true;
++    if (queued || invalid_target) return false;
+     if (restart_ticks || running.entry || saving || sys_params_busy() || !idle_acknowledged()) return false;
++#ifdef GD_SWEEP
++    if (request->action!=SYS_CLEAR && (request->action!=SYS_SWEEP || !gd_sweep_queued() ||
++        sys_update_state()!=UPDATE_IDLE)) return false;
++#elif defined(GD_CONSOLE)
++    // Rotor fusion and scan are pending. C zero is an independent idle action.
++    if (action==SYS_ZERO) {
++        if (!axis_fb.encoder.sec_valid || sys_update_state()!=UPDATE_IDLE) return false;
++    } else if (action!=SYS_CLEAR && action!=SYS_IDENTIFY) return false;
++    if (action==SYS_IDENTIFY && (sys_update_state()!=UPDATE_IDLE ||
++        axis_fb.vbus_v<20 || axis_fb.vbus_v>40)) return false;
++#endif
+     if (request->action == SYS_CLEAR) return sys_fault_can_clear(false);
+     return sys_fault_allows(sys_errors(), request->state);
+ }
+@@ -233,10 +268,17 @@ bool sys_request(sys_action_t action)
+     if (!request) return false;
+     taskENTER_CRITICAL();
+     const bool accepted = action == SYS_DISABLE ||
+-        (!queued && !invalid_target && action_ready(request));
++#ifdef GD_SWEEP
++        (!queued && sys_action_ready(action));
++#else
++        !queued;
++#endif
+     if (accepted) {
+         queued = request;
+-        invalid_target = false;
++        ++receipt.ticket;
++        receipt.code = action;
++        receipt.status = OP_QUEUED;
++        if (action == SYS_DISABLE) invalid_target = false;
+     }
+     taskEXIT_CRITICAL();
+     return accepted;
+@@ -285,9 +327,9 @@ static void select_state(axis_state_t state)
+ static void consume_action(const action_entry_t *request, bool fresh)
+ {
+     const bool has_task = request->task != AXIS_TASK_NONE;
+-    if (!fresh || !action_ready(request)) {
++    if (!fresh || !sys_action_ready(request->action)) {
+         sys_fb.result = DENIED;
+-        if (has_task && !running.entry) sys_fb.op[request->op] = OP_REJECTED;
++        if (has_task && running.entry != request) sys_fb.op[request->op] = OP_REJECTED;
+         return;
+     }
+     if (request->action == SYS_ZERO) {
+@@ -307,7 +349,12 @@ static void sys_cmd_update(bool fresh, uint32_t stop_events)
+     const action_entry_t *request = queued;
+     queued = NULL;
+     // 断链事件不伪造控制字。即使首帧已经清位，也撤销排队动作和预装目标。
+-    if (stop_events) {
++    if (stop_events && (!request || request->action != SYS_DISABLE)) {
++        if (request) {
++            sys_fb.action = request->action;
++            consume_action(request, false);
++            receipt.status = OP_REJECTED;
++        }
+         invalid_target = false;
+         axis_cmd.mit = (axis_mit_cmd_t){0};
+         select_state(AXIS_IDLE);
+@@ -331,6 +378,10 @@ static void sys_cmd_update(bool fresh, uint32_t stop_events)
+         } else {
+             consume_action(request, fresh);
+         }
++        if (request) {
++            receipt.status = sys_fb.result == ACCEPTED ? OP_RUNNING : OP_REJECTED;
++            receipt.sequence = axis_cmd.sequence;
++        }
+     }
+     invalid_target = false;
+ }
+@@ -347,6 +398,8 @@ static void finish_task(uint8_t result)
+ {
+     const action_entry_t *entry = running.entry;
+     sys_fb.op[entry->op] = result;
++    if (receipt.status == OP_RUNNING && receipt.code == entry->action &&
++        receipt.sequence == running.sequence) receipt.status = result;
+     if (result == OP_SUCCESS) {
+         // Only a matched success receipt may replace a published result.
+         if (entry->op == OP_IDENT) {
+@@ -360,10 +413,16 @@ static void finish_task(uint8_t result)
+             // Use the committed direction-corrected references, not the latest raw sample.
+             sys_fb.zero_result = axis_encoder_cfg.pri_zero | ((uint32_t)axis_encoder_cfg.sec_zero << 16);
+         }
++#ifdef GD_CONSOLE
++        // Results are read-only RAM. The host commits each selected OD field.
++        if (entry->op != OP_IDENT)
++#endif
++        {
+         mark_dirty(entry->dirty_group);
+         saving = 1u << entry->dirty_group;
+         awaiting_idle = 100;
+         sys_fb.op[OP_SAVE] = OP_RUNNING;
++        }
+     }
+     running.entry = NULL;
+     select_state(AXIS_IDLE);
+@@ -463,6 +522,26 @@ static void update_admission(bool fresh)
+     }
+ }
+ 
++// 等 Axis 确认实际输出。校准、辨识和标零由 finish_task 按任务序号结算。
++static void confirm_output(void)
++{
++    if (receipt.status != OP_RUNNING) return;
++    if (receipt.code == SYS_DISABLE) {
++        if (!axis_fb.pwm_enabled && !axis_ops.read_pwm_state()) receipt.status = OP_SUCCESS;
++        return;
++    }
++    if (receipt.code != SYS_ENABLE && receipt.code != SYS_CLEAR) return;
++    if (receipt.sequence != axis_cmd.sequence) {
++        receipt.status = OP_INTERRUPTED;
++    } else if (axis_fb.sequence == receipt.sequence) {
++        if (axis_fb.fault_latched || axis_fb.fault_active) receipt.status = OP_FAILED;
++        else if (receipt.code == SYS_ENABLE) {
++            if (axis_fb.state != AXIS_MIT) receipt.status = OP_FAILED;
++            else if (axis_fb.pwm_enabled && axis_ops.read_pwm_state()) receipt.status = OP_SUCCESS;
++        } else if (axis_fb.state == AXIS_IDLE) receipt.status = OP_SUCCESS;
++    }
++}
++
+ void sys_loop(void)
+ {
+     const bool fresh = axis_collect();
+@@ -474,6 +553,7 @@ void sys_loop(void)
+ 
+     const bool hold = sys_params_poll(fresh);
+     taskENTER_CRITICAL();
++    if (fresh) confirm_output();
+     const bool accept_result = !hold && reconcile_feedback(fresh);
+     update_save_status();
+ 
+diff --git a/c3_app/app/sys_control.h b/c3_app/app/sys_control.h
+index 669c3d6..fe94885 100644
+--- a/c3_app/app/sys_control.h
++++ b/c3_app/app/sys_control.h
+@@ -3,12 +3,15 @@
+ 
+ // 系统动作。失能优先，其他操作每次只提交一项。
+ typedef enum {
++#ifdef GD_SWEEP
++    SYS_SWEEP = 256, // not representable by the control-word low byte
++#endif
+     SYS_ENABLE = 1, SYS_DISABLE = 2, SYS_ZERO = 0x03, SYS_CALIBRATE = 0xF1,
+     SYS_IDENTIFY = 0xF2, SYS_CLEAR = 0xFF
+ } sys_action_t;
+ 
+ enum { SYS_INIT, SYS_SELF_CHECK, SYS_READY, SYS_SERVICE, SYS_FAULT };
+-enum { OP_IDLE, OP_RUNNING, OP_SUCCESS, OP_FAILED, OP_REJECTED, OP_INTERRUPTED };
++enum { OP_IDLE, OP_RUNNING, OP_SUCCESS, OP_FAILED, OP_REJECTED, OP_INTERRUPTED, OP_QUEUED };
+ enum { OP_ZERO, OP_CALIB, OP_IDENT, OP_SAVE, OP_COUNT };
+ 
+ typedef struct {
+@@ -41,6 +44,8 @@ typedef struct {
+ 
+ sys_motion_t sys_exchange_target(const axis_mit_cmd_t *target);
+ bool sys_encoder_dirty(void);
++uint32_t sys_action_receipt(void);
++bool sys_action_ready(sys_action_t action);
+ bool sys_request(sys_action_t action);
+ // SDO 配置自动保存单键，显式请求可保存整组。返回值表示受理，完成结果看 OP_SAVE。
+ bool sys_save_request(void);
+diff --git a/c3_app/app/sys_fault.c b/c3_app/app/sys_fault.c
+index 2fdce3a..e16818f 100644
+--- a/c3_app/app/sys_fault.c
++++ b/c3_app/app/sys_fault.c
+@@ -1,5 +1,8 @@
+ #include "sys_fault.h"
+ #include "sys_led.h"
++#ifdef GD_CONSOLE
++#include "gd_board.h"
++#endif
+ 
+ sys_fault_status_t sys_fault_status;
+ 
+@@ -36,7 +39,14 @@ uint32_t sys_fault_take_stop(void)
+ sys_errors_t sys_fault_read(bool calibrated)
+ {
+     // 系统位随条件解除，保持现有 PDO/SDO 对两个位图的约定。
+-    const uint32_t mask = (calibrated ? 0u : UNCALIBRATED) | (can_timeout ? LINK_LOST : 0u);
++#ifdef GD_CONSOLE
++    calibrated = false; // A stored seal cannot validate unresolved encoder geometry.
++#endif
++    uint32_t mask = (calibrated ? 0u : UNCALIBRATED) | (can_timeout ? LINK_LOST : 0u);
++#ifdef GD_CONSOLE
++    if (gd_stage==4) mask |= AXIS_FAULT_BIT(AXIS_FAULT_ADC_INIT);
++    if (gd_stage==5) mask |= AXIS_FAULT_BIT(axis_ops.read_pwm_trip() ? axis_ops.read_pwm_trip() : AXIS_FAULT_PWM_DEADLINE);
++#endif
+     const uint32_t active = axis_fb.fault_active | mask;
+     const uint32_t latched = axis_fb.fault_latched | mask;
+     const uint32_t bits = active | latched;
+@@ -49,7 +59,13 @@ sys_errors_t sys_fault_read(bool calibrated)
+ 
+ bool sys_fault_allows(sys_errors_t errors, axis_state_t state)
+ {
++#ifdef GD_CONSOLE
++    const uint32_t allowed = (state == AXIS_OFFLINE_IDENT || state == AXIS_IDLE) ? UNCALIBRATED : 0u;
++#elif defined(GD_SWEEP)
++    const uint32_t allowed = state == AXIS_SWEEP ? UNCALIBRATED : 0u;
++#else
+     const uint32_t allowed = state == AXIS_ENCODER_CALIB ? UNCALIBRATED : 0u;
++#endif
+     return !(sys_error_bits(errors) & ~allowed);
+ }
+ 
+diff --git a/c3_app/app/sys_fields.c b/c3_app/app/sys_fields.c
+index ebe946e..a61f4dd 100644
+--- a/c3_app/app/sys_fields.c
++++ b/c3_app/app/sys_fields.c
+@@ -68,15 +68,20 @@ const sys_field_t sys_fields[] = {
+     {"pp",    &axis_encoder_cfg.pole_pairs,               2, PARAM_ENCODER,        SYS_FIELD_POLES,     NULL},
+     {"gear",  &axis_encoder_cfg.gear_ratio,               4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
+     {"pll",   &axis_encoder_cfg.pll_bw_hz,                4, PARAM_ENCODER,        SYS_FIELD_PLL,       valid_float},
+-    {"pt",    &axis_encoder_cfg.pri_teeth,                2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
+-    {"st",    &axis_encoder_cfg.sec_teeth,                2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
+-    {"pr",    &axis_encoder_cfg.pri_reverse,              1, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_bool},
+-    {"sr",    &axis_encoder_cfg.sec_reverse,              1, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_bool},
+-    {"pz",    &axis_encoder_cfg.pri_zero,                 2, PARAM_ENCODER,        SYS_FIELD_ZERO,      NULL},
+-    {"sz",    &axis_encoder_cfg.sec_zero,                 2, PARAM_ENCODER,        SYS_FIELD_ZERO,      NULL},
+-    {"ez",    &axis_encoder_cfg.electrical_zero,          2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
+-    {"sin2",  &axis_encoder_cfg.sin2_counts,              4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
+-    {"cos2",  &axis_encoder_cfg.cos2_counts,              4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
++#ifdef GD_CONSOLE
++#define JOINT_KEY(k) "j" k
++#else
++#define JOINT_KEY(k) k
++#endif
++    {JOINT_KEY("pt"),    &axis_encoder_cfg.pri_teeth,                2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
++    {JOINT_KEY("st"),    &axis_encoder_cfg.sec_teeth,                2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
++    {JOINT_KEY("pr"),    &axis_encoder_cfg.pri_reverse,              1, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_bool},
++    {JOINT_KEY("sr"),    &axis_encoder_cfg.sec_reverse,              1, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_bool},
++    {JOINT_KEY("pz"),    &axis_encoder_cfg.pri_zero,                 2, PARAM_ENCODER,        SYS_FIELD_ZERO,      NULL},
++    {JOINT_KEY("sz"),    &axis_encoder_cfg.sec_zero,                 2, PARAM_ENCODER,        SYS_FIELD_ZERO,      NULL},
++    {JOINT_KEY("ez"),    &axis_encoder_cfg.electrical_zero,          2, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  NULL},
++    {JOINT_KEY("sin2"),  &axis_encoder_cfg.sin2_counts,              4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
++    {JOINT_KEY("cos2"),  &axis_encoder_cfg.cos2_counts,              4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
+     {"rmin",  &axis_resistance_cfg.min_current_a,         4, PARAM_RESISTANCE,     SYS_FIELD_MODEL,     valid_float},
+     {"rstep", &axis_resistance_cfg.min_step_a,            4, PARAM_RESISTANCE,     SYS_FIELD_MODEL,     valid_float},
+     {"rref",  &axis_resistance_cfg.winding_ref_ohm,       4, PARAM_RESISTANCE,     SYS_FIELD_MODEL,     valid_float},
+@@ -92,7 +97,7 @@ const sys_field_t sys_fields[] = {
+     {"ld",    &axis_current_cfg.ld_h,                     4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
+     {"lq",    &axis_current_cfg.lq_h,                     4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
+     {"flux",  &axis_current_cfg.flux_wb,                  4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
+-    {"et",    &axis_encoder_cfg.table, sizeof(axis_encoder_cfg.table), PARAM_ENCODER, SYS_FIELD_GEOMETRY, NULL},
++    {JOINT_KEY("et"), &axis_encoder_cfg.table, sizeof(axis_encoder_cfg.table), PARAM_ENCODER, SYS_FIELD_GEOMETRY, NULL},
+     {"tt",    &axis_torque_cfg,        sizeof(axis_torque_cfg),        PARAM_TORQUE,  SYS_FIELD_NONE,     NULL},
+ };
+ _Static_assert(sizeof(axis_torque_cfg_t) <= sizeof(axis_encoder_cfg_t), "increase FlashDB scratch size");
+diff --git a/c3_app/app/sys_params.c b/c3_app/app/sys_params.c
+index 2ca8063..a4a44df 100644
+--- a/c3_app/app/sys_params.c
++++ b/c3_app/app/sys_params.c
+@@ -40,6 +40,9 @@ static void load_fields(const sys_field_t *fields, size_t count)
+     uint8_t data[sizeof(axis_encoder_cfg_t)];
+     for (size_t i = 0; i < count; ++i) {
+         const sys_field_t *f = &fields[i];
++#ifdef GD_CONSOLE
++        if (f->group == PARAM_ENCODER && fields == legacy_fields) continue;
++#endif
+         if (f->size > sizeof data || !read_value(f, data)) continue;
+         if (f->valid && !f->valid(data)) continue;
+         memcpy(f->ram, data, f->size);
+@@ -63,7 +66,13 @@ static uint32_t calibration_crc(void)
+ }
+ 
+ static uint32_t seal;
+-static const sys_field_t calibration_key = {"cal1", &seal, 4, PARAM_ENCODER, SYS_FIELD_NONE, NULL};
++static const sys_field_t calibration_key = {
++#ifdef GD_CONSOLE
++    "calJ",
++#else
++    "cal1",
++#endif
++    &seal, 4, PARAM_ENCODER, SYS_FIELD_NONE, NULL};
+ 
+ bool sys_params_load(void)
+ {
+diff --git a/c3_app/axis/axis.c b/c3_app/axis/axis.c
+index a844bd0..0d1160a 100644
+--- a/c3_app/axis/axis.c
++++ b/c3_app/axis/axis.c
+@@ -1,4 +1,11 @@
+ #include "axis.h"
++#ifdef GD_SWEEP
++#include "gd_sweep.h"
++#endif
++#ifdef GD_CONSOLE
++#include "gd_console_ident.h"
++#include "axis_joint.h"
++#endif
+ #include "axis_sampling.h"
+ #include "axis_trace.h"
+ #include <math.h>
+@@ -11,6 +18,9 @@
+ #define PHASE_TRIP_A 120.0f
+ 
+ static axis_rebuild_t sample_phase;
++#ifdef GD_DYNAMIC_PAIR
++#include "gd_offset.h"
++#endif
+ 
+ #define SLOW_TIMEOUT_TICKS (AXIS_FAST_HZ / 100u)
+ 
+@@ -63,18 +73,26 @@ static unsigned init_tick;
+ static axis_phase_current_t offset_mean, offset_m2;
+ volatile axis_offset_stats_t axis_offset_stats;
+ static axis_dq_t applied_v;
++#ifndef GD_CONSOLE
+ static uint16_t ident_angle;
++#endif
+ static bool position_ready;
+ static bool tracking;
+ 
+ static void stop(axis_fault_t fault, axis_task_status_t result)
+ {
+     axis_ops.set_pwm_state(false);
++#ifdef GD_CONSOLE
++    gd_ident_close();
++#endif
+     if (axis_ops.read_pwm_state()) {
+         fb.fault_latched |= AXIS_FAULT_BIT(AXIS_FAULT_PWM_STATE);
+         if (!fault) fault = AXIS_FAULT_PWM_STATE;
+     }
+     if (fault) fb.fault_latched |= AXIS_FAULT_BIT(fault);
++#ifdef GD_SWEEP
++    if (fb.state==AXIS_SWEEP) gd_sweep_end(fault!=AXIS_FAULT_NONE);
++#endif
+     bridge = BRIDGE_OFF;
+     axis_current_cmd = (axis_current_cmd_t){0};
+     if (config_ok) axis_current_loop_init();
+@@ -120,14 +138,18 @@ static void init_observer(void)
+     });
+ }
+ 
+-static bool bus_valid(float v)
++static axis_fault_t bus_fault(float v)
+ {
+-    return v > axis_protection_cfg.vbus_low_v && v < axis_protection_cfg.vbus_high_v;
++    if (!isfinite(v)) return AXIS_FAULT_ADC_INIT;
++    if (v <= axis_protection_cfg.vbus_low_v) return AXIS_FAULT_UNDERVOLTAGE;
++    if (v >= axis_protection_cfg.vbus_high_v) return AXIS_FAULT_OVERVOLTAGE;
++    return AXIS_FAULT_NONE;
+ }
+ 
+ static axis_fault_t check_environment(void)
+ {
+-    if (!bus_valid(axis_current_fb.vbus_v)) return AXIS_FAULT_VBUS;
++    const axis_fault_t fault = bus_fault(axis_current_fb.vbus_v);
++    if (fault) return fault;
+     unsigned mask = atomic_load_explicit(&thermal_trip, memory_order_acquire);
+     return mask ? (axis_fault_t)__builtin_ctz(mask) : AXIS_FAULT_NONE;
+ }
+@@ -171,17 +193,42 @@ static void initialize(axis_phase_current_t raw, bool fresh)
+         return;
+     }
+     const unsigned tick = init_tick++;
++#if !defined(GD_VPROBE) && !defined(GD_CONSOLE)
+     if (!tracking && tick >= ENCODER_SETTLE_TICKS &&
+         axis_encoder_fb.pri_valid && axis_encoder_fb.sec_valid) {
+         axis_encoder_init();
+         tracking = true;
+     }
++#endif
++#ifdef GD_DYNAMIC_PAIR
++    if (tick == OFFSET_WAIT_TICKS) gd_offset_select(true);
++#endif
+     if (tick <= OFFSET_WAIT_TICKS) return;
++    unsigned n = tick - OFFSET_WAIT_TICKS;
++#ifdef GD_DYNAMIC_PAIR
++    static axis_phase_current_t group;
++    const bool spare=(n & 1u)!=0;
++    axis_phase_current_t last;
++    if (!gd_pair_read(&last,(axis_rebuild_t)(spare ? GD_PRIMARY : GD_SPARE)) ||
++        !offset_peak_ok(peak(raw)) || !offset_peak_ok(peak(last))) {
++        gd_offset_select(false);
++        stop(AXIS_FAULT_CURRENT_OFFSET, AXIS_TASK_FAILED);
++        return;
++    }
++    gd_offset_merge(&group,spare,raw,last);
++    if (spare) {
++        gd_offset_select(false);
++        return;
++    }
++    n/=2u;
++    if (n<OFFSET_SAMPLES) gd_offset_select(true);
++    raw=group;
++#else
+     if (!offset_peak_ok(peak(raw))) {
+         stop(AXIS_FAULT_CURRENT_OFFSET, AXIS_TASK_FAILED);
+         return;
+     }
+-    const unsigned n = tick - OFFSET_WAIT_TICKS;
++#endif
+     const float weight = 1.0f / (float)n;
+     offset_sample(raw.ia, weight, &offset_mean.ia, &offset_m2.ia);
+     offset_sample(raw.ib, weight, &offset_mean.ib, &offset_m2.ib);
+@@ -196,11 +243,13 @@ static void initialize(axis_phase_current_t raw, bool fresh)
+         stop(AXIS_FAULT_CURRENT_OFFSET, AXIS_TASK_FAILED);
+         return;
+     }
++#if !defined(GD_SWEEP) && !defined(GD_CONSOLE)
+     if (!tracking || !axis_encoder_fb.pri_valid || !axis_encoder_fb.sec_valid ||
+         (!position_ready && !axis_encoder_position_consistent())) {
+         stop(AXIS_FAULT_ENCODER, AXIS_TASK_FAILED);
+         return;
+     }
++#endif
+     axis_fault_t fault = axis_ops.read_pwm_trip();
+     if (!fault && axis_ops.read_pwm_state()) fault = AXIS_FAULT_PWM_STATE;
+     if (!fault) fault = check_environment();
+@@ -209,7 +258,9 @@ static void initialize(axis_phase_current_t raw, bool fresh)
+         return;
+     }
+     // 故障后重新自检不丢失此前累计的整圈位置。
++#if !defined(GD_SWEEP) && !defined(GD_CONSOLE)
+     position_ready = true;
++#endif
+     fb.current_offset = offset_mean;
+     fb.kt_nm_a = axis_torque_from_iq(1.0f);
+     axis_current_loop_init();
+@@ -219,19 +270,67 @@ static void initialize(axis_phase_current_t raw, bool fresh)
+ static axis_fault_t check_inputs(const axis_cmd_t *cmd)
+ {
+     if (fb.state == AXIS_MIT && !axis_mit_valid(&cmd->mit)) return AXIS_FAULT_COMMAND;
++#ifdef GD_CONSOLE
++    const bool zero = cmd->zero && cmd->state==AXIS_IDLE && fb.state==AXIS_IDLE && bridge!=ON;
++    if (!zero && cmd->state!=AXIS_OFFLINE_IDENT) return AXIS_FAULT_COMMAND;
++#elif defined(GD_SWEEP)
++    if (fb.state!=AXIS_SWEEP || !gd_sweep_active()) return AXIS_FAULT_TIMEOUT;
++#else
+     if (!axis_encoder_fb.pri_valid || (((bridge != ON && fb.state != AXIS_ENCODER_CALIB) || axis_encoder_paired(&axis_encoder_cfg.table)) &&
+         !axis_encoder_fb.sec_valid)) return AXIS_FAULT_ENCODER;
++#endif
+     const axis_fault_t fault = check_environment();
+     if (fault) return fault;
+     float measured = peak(axis_current_fb.current);
+     if (!isfinite(measured)) return AXIS_FAULT_CURRENT;
++#ifdef GD_SWEEP
++    const float raw_peak=measured;
++#ifdef GD_ZERO
++    const axis_phase_current_t before=axis_current_fb.current;
++#endif
++    float rebuilt_peak=-1.f;
++#endif
+     if (bridge == ON) {
+         axis_reconstruct(&axis_current_fb.current, sample_phase);
+         const float rebuilt = peak(axis_current_fb.current);
++#ifdef GD_SWEEP
++        rebuilt_peak=rebuilt;
++#endif
+         if (rebuilt > measured) measured = rebuilt;
++#ifdef GD_DYNAMIC_PAIR
++        axis_phase_current_t other;
++        if (gd_pair_read(&other,sample_phase)) {
++            other.ia-=fb.current_offset.ia;
++            other.ib-=fb.current_offset.ib;
++            other.ic-=fb.current_offset.ic;
++            axis_reconstruct(&other,sample_phase);
++            const float second=peak(other);
++            if (!isfinite(second)) return AXIS_FAULT_CURRENT;
++            if (second>measured) measured=second;
++#ifdef GD_SWEEP
++            if (second>rebuilt_peak) rebuilt_peak=second;
++#endif
++            // Only PI feedback is averaged. Trip decisions retain the larger peak.
++            axis_phase_current_t *i=&axis_current_fb.current;
++            i->ia=.5f*(i->ia+other.ia);
++            i->ib=.5f*(i->ib+other.ib);
++            i->ic=.5f*(i->ic+other.ic);
++        }
++#endif
+     }
+     if (measured > fb.peak_current_a) fb.peak_current_a = measured;
+     // Absolute phase peak after offset compensation, independent of the dq command limit.
++#ifdef GD_SWEEP
++#ifdef GD_ZERO
++    gd_zero_sample(bridge==ON ? (unsigned)sample_phase : 255u,before.ia,before.ib,before.ic);
++#endif
++    if (gd_sweep_over(measured,raw_peak,rebuilt_peak)) return AXIS_FAULT_CURRENT;
++#endif
++#ifdef GD_CONSOLE
++    // FLP6 is a small-signal test. It has its own ceiling, independent of MIT.
++    if (cmd->state==AXIS_OFFLINE_IDENT && (measured>=10.f ||
++        measured>=axis_current_cfg.current_limit_a)) return AXIS_FAULT_CURRENT;
++#endif
+     if (measured >= PHASE_TRIP_A) return AXIS_FAULT_CURRENT;
+     // Calibration and identification retain their own measured-current trips.
+     if (fb.state == AXIS_ENCODER_CALIB && measured > axis_encoder_calib_cfg.align_current_a + 5.0f)
+@@ -245,6 +344,12 @@ static void start(axis_state_t state)
+ {
+     armed = false;
+     fb.state = state;
++#ifdef GD_SWEEP
++    if (state!=AXIS_SWEEP || !gd_sweep_begin()) {
++        stop(AXIS_FAULT_COMMAND,AXIS_TASK_FAILED);
++        return;
++    }
++#endif
+     fb.peak_current_a = 0;
+     ticks_left = UINT32_MAX;
+     if (state == AXIS_ENCODER_CALIB) ticks_left = axis_encoder_calib_timeout_ms() * (AXIS_FAST_HZ / 1000u);
+@@ -266,6 +371,9 @@ static void start(axis_state_t state)
+         } else {
+             fb.task = AXIS_TASK_OFFLINE_IDENT;
+             trace_begin(&ident_trace);
++#ifdef GD_CONSOLE
++            gd_ident_begin();
++#else
+             ident_angle = axis_encoder_output.theta_e;
+             axis_offline_ident_init();
+             if (!axis_offline_ident_valid(&axis_offline_ident_cfg)) {
+@@ -274,6 +382,7 @@ static void start(axis_state_t state)
+                 return;
+             }
+             axis_offline_ident_cmd.run = true;
++#endif
+         }
+     }
+     if (!axis_config_valid()) {
+@@ -298,6 +407,9 @@ static void control(const axis_cmd_t *cmd)
+ static void calibrate(void)
+ {
+     axis_encoder_calib_fb = (axis_encoder_calib_fb_t){
++#if C3_ENCODER_LAYOUT == 2
++        .pair = axis_encoder_fb.pair,
++#endif
+         .pri_raw = axis_encoder_fb.pri_raw, .pri_valid = axis_encoder_fb.pri_valid,
+         .sec_raw = axis_encoder_fb.sec_raw, .sec_valid = axis_encoder_fb.sec_valid,
+     };
+@@ -313,6 +425,7 @@ static void calibrate(void)
+     axis_current_cmd = (axis_current_cmd_t){out->id, out->iq};
+ }
+ 
++#ifndef GD_CONSOLE
+ static void identify(void)
+ {
+     const axis_offline_ident_output_t *out = &axis_offline_ident_output;
+@@ -336,6 +449,8 @@ static void identify(void)
+     axis_current_cmd = (axis_current_cmd_t){out->id, out->iq};
+ }
+ 
++#endif
++
+ static void refresh_model(void)
+ {
+     fb.kt_nm_a = axis_torque_from_iq(1.0f);
+@@ -348,7 +463,11 @@ static bool apply_result(void)
+ {
+     switch (fb.task) {
+     case AXIS_TASK_ZERO:
++#ifdef GD_CONSOLE
++        return fabsf(axis_encoder_output.speed_rad_s) < 0.05f && axis_joint_zero(&fb.result.zero);
++#else
+         return fabsf(axis_encoder_output.speed_rad_s) < 0.05f && axis_encoder_zero(&fb.result.zero);
++#endif
+     case AXIS_TASK_ENCODER_CALIB: {
+         const axis_encoder_calib_result_t *r = &axis_encoder_calib_output.result;
+         if (axis_encoder_calib_output.state != AXIS_ENCODER_CALIB_DONE ||
+@@ -365,6 +484,10 @@ static bool apply_result(void)
+         return true;
+     }
+     case AXIS_TASK_OFFLINE_IDENT: {
++#ifdef GD_CONSOLE
++        fb.task_error=gd_ident_commit(&fb.result.motor);
++        return fb.task_error==0;
++#else
+         const axis_offline_ident_result_t *r = &axis_offline_ident_output.result;
+         if (axis_offline_ident_output.state != AXIS_OFFLINE_IDENT_DONE ||
+             !axis_offline_ident_result_valid(r)) return false;
+@@ -375,6 +498,7 @@ static bool apply_result(void)
+         fb.result.motor = *r;
+         refresh_model();
+         return true;
++#endif
+     }
+     default:
+         return false;
+@@ -387,7 +511,11 @@ static axis_pwm_duty_t staged_duty;
+ 
+ static void stage_pwm(void)
+ {
++#ifdef GD_SCOPE_A
++    sample_phase = REBUILD_A;
++#else
+     sample_phase = axis_next_rebuild(staged_duty, axis_current_output);
++#endif
+     staged_duty = axis_current_output;
+     axis_ops.set_pwm(&axis_current_output);
+ }
+@@ -398,14 +526,23 @@ static void dispatch(const input_t *input, bool changed, bool stale)
+     fb.fault_active = atomic_load_explicit(&thermal_trip, memory_order_acquire);
+     const axis_fault_t trip = axis_ops.read_pwm_trip();
+     if (trip) fb.fault_active |= AXIS_FAULT_BIT(trip);
++    bool check_bus = fb.fault_latched != 0;
++#ifdef GD_CONSOLE
++    check_bus |= fb.state != AXIS_INIT;
++#endif
++    if (check_bus) {
++        const axis_fault_t fault = bus_fault(axis_current_fb.vbus_v);
++        if (fault) fb.fault_active |= AXIS_FAULT_BIT(fault);
++    }
+     if (fb.fault_latched) {
+         if (axis_ops.read_pwm_state()) {
+             fb.fault_active |= AXIS_FAULT_BIT(AXIS_FAULT_PWM_STATE);
+             axis_ops.set_pwm_state(false);
+         }
+-        if (!bus_valid(axis_current_fb.vbus_v)) fb.fault_active |= AXIS_FAULT_BIT(AXIS_FAULT_VBUS);
++#if !defined(GD_SWEEP) && !defined(GD_CONSOLE)
+         if (!axis_encoder_fb.pri_valid || !axis_encoder_fb.sec_valid)
+             fb.fault_active |= AXIS_FAULT_BIT(AXIS_FAULT_ENCODER);
++#endif
+         fb.fault_active |= fb.fault_latched & AXIS_RESET_REQUIRED_MASK;
+         fb.fault_latched |= fb.fault_active;
+         if (changed && cmd->state == AXIS_INIT && !stale && !fb.fault_active) {
+@@ -425,8 +562,14 @@ static void dispatch(const input_t *input, bool changed, bool stale)
+         stop(AXIS_FAULT_PWM_STATE, AXIS_TASK_FAILED);
+         return;
+     }
++#ifdef GD_CONSOLE
++    if ((cmd->zero && cmd->state!=AXIS_IDLE) || (cmd->state!=AXIS_INIT && cmd->state!=AXIS_IDLE && cmd->state!=AXIS_OFFLINE_IDENT)) {
++#elif defined(GD_SWEEP)
++    if (cmd->zero || (cmd->state!=AXIS_INIT && cmd->state!=AXIS_IDLE && cmd->state!=AXIS_SWEEP)) {
++#else
+     if ((unsigned)cmd->state > AXIS_OFFLINE_IDENT || (unsigned)cmd->state == 3u ||
+         (cmd->zero && cmd->state != AXIS_IDLE)) {
++#endif
+         stop(AXIS_FAULT_COMMAND, AXIS_TASK_FAILED);
+         return;
+     }
+@@ -446,12 +589,17 @@ static void dispatch(const input_t *input, bool changed, bool stale)
+     if (fb.state == AXIS_IDLE) {
+         const unsigned refresh = atomic_exchange_explicit(&refresh_pending, 0, memory_order_acquire);
+         if (refresh & AXIS_REFRESH_GEOMETRY) {
++#ifdef GD_CONSOLE
++            axis_joint_reset();
++            axis_encoder_fb.sec_valid=false;
++#else
+             if (!axis_encoder_fb.pri_valid || !axis_encoder_fb.sec_valid) {
+                 axis_refresh(refresh);
+                 stop(AXIS_FAULT_ENCODER, AXIS_TASK_FAILED);
+                 return;
+             }
+             axis_encoder_init(); // 同时刷新 PLL 增益。
++#endif
+         } else if (refresh & AXIS_REFRESH_PLL) {
+             axis_encoder_refresh_pll();
+         }
+@@ -467,7 +615,11 @@ static void dispatch(const input_t *input, bool changed, bool stale)
+             fb.task = AXIS_TASK_ZERO;
+             fb.result.zero = axis_encoder_fb;
+             fb.task_error = 0;
+-            fb.task_status = axis_encoder_fb.pri_valid && axis_encoder_fb.sec_valid &&
++            fb.task_status =
++#ifndef GD_CONSOLE
++                             axis_encoder_fb.pri_valid &&
++#endif
++                             axis_encoder_fb.sec_valid &&
+                              fabsf(axis_encoder_output.speed_rad_s) < 0.05f
+                            ? AXIS_TASK_PENDING : AXIS_TASK_FAILED;
+             return;
+@@ -479,6 +631,9 @@ static void dispatch(const input_t *input, bool changed, bool stale)
+         return;
+     }
+ 
++#ifdef GD_SWEEP
++    if (gd_sweep_cancelled()) { stop(AXIS_FAULT_NONE,AXIS_TASK_INTERRUPTED); return; }
++#endif
+     axis_fault_t fault = stale ? AXIS_FAULT_TIMEOUT : check_inputs(cmd);
+     if (fault) {
+         stop(fault, AXIS_TASK_FAILED);
+@@ -505,8 +660,29 @@ static void dispatch(const input_t *input, bool changed, bool stale)
+     }
+     if (ticks_left != UINT32_MAX) --ticks_left;
+ 
++#ifdef GD_SWEEP
++    if (fb.state==AXIS_SWEEP) {
++        if (!gd_sweep_next()) { stop(AXIS_FAULT_NONE,AXIS_TASK_IDLE); return; }
++        stage_pwm();
++        return;
++    }
++#endif
++#ifdef GD_CONSOLE
++    if (fb.state==AXIS_OFFLINE_IDENT) {
++        int status=gd_ident_next();
++        if (status>0) stage_pwm();
++        else {
++            fb.task_error=(uint8_t)-status;
++            if(status<0) trace_publish(&ident_trace,atomic_load(&ident_trace.meta)&65535u,6,fb.task_error);
++            stop(AXIS_FAULT_NONE,status==0 ? AXIS_TASK_PENDING : AXIS_TASK_FAILED);
++        }
++        return;
++    }
++#endif
+     if (fb.state == AXIS_ENCODER_CALIB) calibrate();
++#ifndef GD_CONSOLE
+     else if (fb.state == AXIS_OFFLINE_IDENT) identify();
++#endif
+     else control(cmd);
+     if (bridge != ON) return;
+     if (!isfinite(axis_current_cmd.id) || !isfinite(axis_current_cmd.iq)) {
+@@ -545,6 +721,9 @@ void axis_fast_control(void)
+ {
+     static unsigned previous, age;
+     ++fb.fast_tick;
++#ifdef GD_SWEEP
++    gd_sweep_clock(fb.fast_tick);
++#endif
+     const unsigned seq = atomic_load_explicit(&published, memory_order_acquire);
+     const input_t *input = &inputs[seq & 1u];
+     const bool fresh = seq != previous;
+@@ -557,10 +736,24 @@ void axis_fast_control(void)
+     axis_phase_current_t raw;
+     axis_ops.read_current(&raw);
+     axis_current_fb.vbus_v = axis_ops.read_vbus();
++#ifndef GD_VPROBE
+     axis_ops.read_enc(&axis_encoder_fb);
++#if C3_ENCODER_LAYOUT == 2
++    // Do not assume magnetic pole count, plane or mechanical phase.
++    if (!axis_encoder_fb.pri_valid) // Simulators may already supply a logical angle.
++        axis_encoder_fb.pri_valid = axis_resolve_pair(&axis_encoder_fb);
++#endif
++#ifdef GD_CONSOLE
++    if (config_ok) axis_joint_step();
++#else
+     if (config_ok && tracking) axis_encoder_loop();
++#endif
+     axis_current_fb.theta_e = axis_encoder_output.theta_e;
+     axis_current_fb.omega_e_rad_s = axis_encoder_output.omega_e_rad_s;
++#else
++    axis_current_fb.theta_e=0;
++    axis_current_fb.omega_e_rad_s=0;
++#endif
+     if (fb.state == AXIS_INIT) {
+         initialize(raw, fresh);
+     } else {
+@@ -687,6 +880,12 @@ bool axis_collect(void)
+     axis_protection_loop();
+     atomic_store_explicit(&thermal_trip, axis_protection_output.active, memory_order_release);
+     if (available) collect_snapshot();
++#ifdef GD_CONSOLE
++    // Pending samples stay immutable until axis_publish authorizes commit.
++    if (available && axis_fb.task==AXIS_TASK_OFFLINE_IDENT &&
++        axis_fb.task_status==AXIS_TASK_PENDING && !axis_fb.pwm_enabled && !axis_ops.read_pwm_state())
++        gd_ident_solve();
++#endif
+     axis_fb.motor_c = axis_protection_fb.motor_c;
+     axis_fb.driver_c = axis_protection_fb.driver_c;
+     axis_fb.resistance = axis_resistance_output;
+diff --git a/c3_app/axis/axis.h b/c3_app/axis/axis.h
+index 891c6fb..c1f2554 100644
+--- a/c3_app/axis/axis.h
++++ b/c3_app/axis/axis.h
+@@ -28,6 +28,9 @@ typedef struct {
+ 
+ typedef enum {
+     AXIS_INIT, AXIS_IDLE, AXIS_MIT,
++#ifdef GD_SWEEP
++    AXIS_SWEEP = 6,
++#endif
+     AXIS_ENCODER_CALIB = 4, AXIS_OFFLINE_IDENT, // wire value 3 retired
+ } axis_state_t;
+ 
+@@ -90,7 +93,7 @@ typedef struct {
+     float motor_c;                       // 电机温度 (°C)
+     float driver_c;                      // 驱动器温度 (°C)
+     axis_phase_current_t current_offset; // 本次上电测得的三相零偏 (A)
+-    float kt_nm_a;                       // 1 A 查表值折算的参考力矩常数 (N·m/A)，相电流峰值
++    float kt_nm_a;                       // 关节端参考力矩常数 (N·m/A)，q 轴峰值电流
+     float position_rad;
+     float speed_rad_s;
+     float vbus_v;
+@@ -156,7 +159,7 @@ static inline void axis_fast_loop(void)
+ bool axis_collect(void);
+ void axis_publish(const axis_cmd_t *cmd, bool accept_result);
+ 
+-// 校验只读视图，标量候选和运行配置使用同一套跨字段约束。力矩表不参与标量编辑。
++// 校验只读视图，标量候选和运行配置使用同一套跨字段约束。
+ typedef struct {
+     const axis_cfg_t *axis;
+     const axis_current_cfg_t *current;
+diff --git a/c3_app/axis/axis_config.c b/c3_app/axis/axis_config.c
+index fbd5844..49fe64e 100644
+--- a/c3_app/axis/axis_config.c
++++ b/c3_app/axis/axis_config.c
+@@ -1,4 +1,5 @@
+ #include "axis.h"
++#include "axis_current_limits.h"
+ #include <math.h>
+ 
+ static bool positive(float x)
+@@ -15,10 +16,13 @@ const axis_config_view_t axis_live_config = {
+ bool axis_config_check(const axis_config_view_t *view)
+ {
+     const axis_current_cfg_t *c = view->current;
++#ifndef GD_VPROBE
+     const axis_encoder_cfg_t *e = view->encoder;
+     const axis_encoder_calib_cfg_t *a = view->calib;
++#endif
+     const axis_offline_ident_cfg_t *o = view->ident;
+     const axis_resistance_cfg_t *r = view->resistance;
++#ifndef GD_VPROBE
+     return axis_torque_valid() && c->period_s == AXIS_FAST_DT && e->period_s == c->period_s &&
+         a->kind == 1 && a->period_s == c->period_s && o->period_s == c->period_s &&
+         e->pole_pairs >= 3 && a->pole_pairs == e->pole_pairs &&
+@@ -27,6 +31,9 @@ bool axis_config_check(const axis_config_view_t *view)
+         (e->sin2_counts*e->sin2_counts + e->cos2_counts*e->cos2_counts) *
+             e->pole_pairs * e->pole_pairs <= (65536.f/24)*(65536.f/24) &&
+         positive(e->pll_bw_hz) && e->pll_bw_hz < AXIS_FAST_HZ / 10 &&
++#else
++    return c->period_s == AXIS_FAST_DT && o->period_s == c->period_s &&
++#endif
+         positive(c->resistance_ohm) && positive(c->ld_h) && positive(c->lq_h) &&
+         positive(c->flux_wb) && positive(c->id_bw_hz) && positive(c->iq_bw_hz) &&
+         c->pwm_delay_s >= 0 && c->pwm_delay_s <= 2 * c->period_s &&
+@@ -34,14 +41,16 @@ bool axis_config_check(const axis_config_view_t *view)
+         c->current_limit_a > 0 && c->current_limit_a <= 100 &&
+         view->axis->hw_overcurrent_a > c->current_limit_a && view->axis->hw_overcurrent_a <=
+ #ifdef C3_GD
+-        100 &&
++        GD_WATCHDOG_MAX_A &&
+ #else
+         130 &&
+ #endif
+         positive(view->axis->mit_limit_nm) && view->axis->mit_reverse <= 1 &&
++#ifndef GD_VPROBE
+         positive(a->align_current_a) &&
+         a->align_current_a <= c->current_limit_a && positive(a->scan_rad_s) &&
+         positive(a->settle_s) && positive(a->ramp_s) && axis_encoder_calib_duration_ms(a) &&
++#endif
+         positive(o->current_limit_a) &&
+         o->current_limit_a <= c->current_limit_a && positive(o->excitation_hz) &&
+         axis_protection_config_valid(view->protection) && positive(r->min_current_a) &&
+diff --git a/c3_app/axis/axis_defaults.c b/c3_app/axis/axis_defaults.c
+index ec9223f..91e458b 100644
+--- a/c3_app/axis/axis_defaults.c
++++ b/c3_app/axis/axis_defaults.c
+@@ -1,12 +1,18 @@
+ #include "axis.h"
++#include "axis_current_limits.h"
+ 
+ // C3 + 10422 出厂初值。直接初始化各组件原有 RAM，FlashDB 按字段覆盖。
+ // 仅在出厂时共享极对数初值。运行时由 System 同步校准参数。
++#ifdef GD_A2_RUN
++// C1 Firmware_app/Source/od.c BRANCH_A2_XINZHI reference only.
++#define DEFAULT_POLE_PAIRS 10u
++#else
+ #define DEFAULT_POLE_PAIRS 16u
++#endif
+ 
+ axis_cfg_t axis_cfg = {
+ #ifdef C3_GD
+-    .hw_overcurrent_a = 40.0f, // diagnostic threshold, not a motor rating
++    .hw_overcurrent_a = GD_WATCHDOG_MAX_A, // ADC threshold, not a motor rating
+ #else
+     .hw_overcurrent_a = 130.0f,
+ #endif
+@@ -16,31 +22,51 @@ axis_cfg_t axis_cfg = {
+ 
+ axis_current_cfg_t axis_current_cfg = {
+ #ifdef C3_GD
++#ifdef GD_SCOPE_200
++    .id_bw_hz = 200.0f,
++    .iq_bw_hz = 200.0f,
++#else
+     .id_bw_hz = 500.0f,
+     .iq_bw_hz = 500.0f,
++#endif
+ #else
+     .id_bw_hz = 400.0f,
+     .iq_bw_hz = 400.0f,
+ #endif
++#ifdef GD_FIT
++    // Fixed stator-frame low-current estimate. No measured flux or rotor zero.
++    .resistance_ohm = .12054f,
++    .ld_h = 137.17e-6f,
++    .lq_h = 147.19e-6f,
++#elif defined(GD_A2_RUN)
++    .resistance_ohm = 0.110f,
++    .ld_h = 135e-6f,
++    .lq_h = 135e-6f,
++#else
+     .resistance_ohm = 0.0458f,
+     .ld_h = 0.0000467f,
+     .lq_h = 0.0000485f,
++#endif
+     .flux_wb = 0.00525f,
+     .period_s = AXIS_FAST_DT,
+-#ifdef C3_GD
+-    .current_limit_a = 30.0f,
+-#else
+     .current_limit_a = 100.0f,
+-#endif
+     .modulation = 0.9f,
+     .pwm_delay_s = 0.0f,
+ };
+ 
+ axis_encoder_cfg_t axis_encoder_cfg = {
+     .pole_pairs = DEFAULT_POLE_PAIRS,
++#ifdef GD_CONSOLE
++    .gear_ratio = 5.5f * 5.5f,
++#else
+     .gear_ratio = 24.0f,
++#endif
+     .period_s = AXIS_FAST_DT,
+     .pll_bw_hz = 100.0f,
++#ifdef GD_CONSOLE
++    // Output drive gear / C magnet gear. Not rotor reduction.
++    .pri_teeth = 30u, .sec_teeth = 23u, .sec_reverse = true,
++#else
+     .pri_teeth = 24u,
+     .sec_teeth = 25u,
+     // 正电角度下主原码递减、副原码递增。零点均用方向对齐后的读数。
+@@ -49,6 +75,7 @@ axis_encoder_cfg_t axis_encoder_cfg = {
+     .pri_zero = 16994u,       // 主原码 48542 反向
+     .sec_zero = 9955u,
+     .electrical_zero = 8781u, // 主原码 56755 反向
++#endif
+ };
+ 
+ axis_encoder_calib_cfg_t axis_encoder_calib_cfg = {
+@@ -67,10 +94,16 @@ axis_offline_ident_cfg_t axis_offline_ident_cfg = {
+     .excitation_hz = AXIS_FAST_HZ / 20.f, // 20 samples per excitation cycle
+ };
+ 
+-// 临时线性标定，关节侧 N·m 与 q 轴峰值 A。测功机标定后可替换为非等距节点。
++// Joint torque (N.m) vs peak Iq (A). FlashDB "tt" overrides these defaults.
+ axis_torque_cfg_t axis_torque_cfg = {
+     .count = 4,
++#ifdef GD_CONSOLE
++    // FLP6 mean 5.4385 mWb, 10 pole pairs, ratio 30.25, eta=1.
++    // Kt = 2.467719375 N.m/A. Fixed estimates, not dyno measurements.
++    .points = {{0, 0}, {10, 24.677194f}, {50, 123.385969f}, {100, 246.771938f}},
++#else
+     .points = {{0, 0}, {10, 10}, {50, 50}, {100, 100}},
++#endif
+ };
+ 
+ axis_resistance_cfg_t axis_resistance_cfg = {
+diff --git a/c3_app/axis/axis_encoder.h b/c3_app/axis/axis_encoder.h
+index 062f94d..feca481 100644
+--- a/c3_app/axis/axis_encoder.h
++++ b/c3_app/axis/axis_encoder.h
+@@ -27,6 +27,12 @@ typedef struct {
+     axis_encoder_table_t table;
+ } axis_encoder_cfg_t;
+ 
++typedef struct {
++    uint16_t a,b;             // uncorrected, last good counts
++    uint32_t a_ticks,b_ticks; // DWT cycle at SPI start, wraps modulo 2^32
++    uint8_t fresh, usable, secondary_fresh;    // bit 0 A, bit 1 B. Held samples never count as fresh.
++} axis_pair_t;
++
+ /* 逻辑主副角，每机械圈 65536 码。主角可以由多颗器件合成。
+  * 平台交付本拍原码，方向、机械零点及电角补偿统一在 Axis 处理。
+  * 仅在对应 valid 为真时使用该读数。 */
+@@ -35,7 +41,18 @@ typedef struct {
+     uint16_t sec_raw;
+     bool pri_valid;     // 本拍主编码器帧有效
+     bool sec_valid;     // 本拍副编码器帧有效
++#if C3_ENCODER_LAYOUT == 2
++    axis_pair_t pair;
++#endif
+ } axis_encoder_fb_t;
++#if C3_ENCODER_LAYOUT == 2
++static inline bool axis_resolve_pair(axis_encoder_fb_t *fb)
++{
++    // Mechanical model pending. Never substitute an uncalibrated ring angle.
++    (void)fb;
++    return false;
++}
++#endif
+ 
+ typedef struct {
+     uint16_t theta_e;       // 电角度，每电周 65536 码
+diff --git a/c3_app/axis/axis_encoder_calib.h b/c3_app/axis/axis_encoder_calib.h
+index 4ed4914..ab626c4 100644
+--- a/c3_app/axis/axis_encoder_calib.h
++++ b/c3_app/axis/axis_encoder_calib.h
+@@ -4,6 +4,7 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include "axis_encoder_table.h"
++#include "axis_encoder.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -31,6 +32,9 @@ typedef struct {
+     bool pri_valid;
+     uint16_t sec_raw;
+     bool sec_valid;
++#if C3_ENCODER_LAYOUT == 2
++    axis_pair_t pair;
++#endif
+ } axis_encoder_calib_fb_t;
+ 
+ typedef enum {
+diff --git a/c3_app/axis/axis_offset_check.h b/c3_app/axis/axis_offset_check.h
+index 74f47cd..c4dfe90 100644
+--- a/c3_app/axis/axis_offset_check.h
++++ b/c3_app/axis/axis_offset_check.h
+@@ -13,7 +13,11 @@ static inline bool offset_peak_ok(float peak_a)
+ static inline bool offset_window_ok(float mean_peak, float std_peak)
+ {
+ #ifdef C3_GD
++#ifdef GD_DYNAMIC_PAIR
++    return mean_peak <= 1.0f && std_peak <= 2.0f;
++#else
+     return mean_peak <= 1.0f && std_peak <= 0.60f;
++#endif
+ #else
+     (void)mean_peak; (void)std_peak;
+     return true;
+diff --git a/c3_app/axis/axis_protection.h b/c3_app/axis/axis_protection.h
+index 40e383a..b635640 100644
+--- a/c3_app/axis/axis_protection.h
++++ b/c3_app/axis/axis_protection.h
+@@ -18,8 +18,7 @@ typedef enum {
+     AXIS_FAULT_PWM_STATE,
+     AXIS_FAULT_CURRENT_OFFSET,
+     AXIS_FAULT_ENCODER,
+-    AXIS_FAULT_VBUS,
+-    AXIS_FAULT_COMMAND,
++    AXIS_FAULT_COMMAND = 5,
+     AXIS_FAULT_CONFIG,
+     AXIS_FAULT_CURRENT,
+     AXIS_FAULT_TIMEOUT,
+@@ -32,6 +31,9 @@ typedef enum {
+     AXIS_FAULT_PWM_WINDOW,
+     AXIS_FAULT_DRIVER_TEMP = 18,
+     AXIS_FAULT_CAN_TIMEOUT = 20,
++    AXIS_FAULT_UNDERVOLTAGE = 21,
++    AXIS_FAULT_OVERVOLTAGE = 22,
++    AXIS_FAULT_ADC_INIT = 23,
+     AXIS_FAULT_WINDING_TEMP = 19, // 仅软件清错，不加入 NTC 自动恢复掩码
+ } axis_fault_t;
+ 
+diff --git a/c3_app/axis/axis_timing.h b/c3_app/axis/axis_timing.h
+index 96c4c31..26d4d5b 100644
+--- a/c3_app/axis/axis_timing.h
++++ b/c3_app/axis/axis_timing.h
+@@ -2,7 +2,7 @@
+ #define AXIS_TIMING_H
+ 
+ #ifdef C3_GD
+-#define AXIS_FAST_HZ 15000u
++#define AXIS_FAST_HZ 10000u
+ #else
+ #define AXIS_FAST_HZ 20000u
+ #endif
+diff --git a/c3_app/platform/encoder_input.h b/c3_app/platform/encoder_input.h
+index ac54b1e..a4edb4c 100644
+--- a/c3_app/platform/encoder_input.h
++++ b/c3_app/platform/encoder_input.h
+@@ -17,26 +17,23 @@ static bool board_read_primary(uint16_t *raw);
+ #elif C3_ENCODER_LAYOUT == C3_PRIMARY_OFFAXIS_PAIR
+ static bool board_read_offaxis_a(uint16_t *raw);
+ static bool board_read_offaxis_b(uint16_t *raw);
+-static bool board_fuse_primary(uint16_t a, uint16_t b, uint16_t *primary);
+-
+-static inline bool board_read_primary(uint16_t *raw)
+-{
+-    uint16_t a, b;
+-    const bool valid_a = board_read_offaxis_a(&a);
+-    const bool valid_b = board_read_offaxis_b(&b);
+-    uint16_t fused;
+-    if (!valid_a || !valid_b || !board_fuse_primary(a, b, &fused)) return false;
+-    *raw = fused;
+-    return true;
+-}
+ #else
+ #error "Unknown C3_ENCODER_LAYOUT"
+ #endif
+ 
+-// 同一接口始终只有两个逻辑角。无效时保留最后一次有效原码，供诊断。
++// Preserve individual raw readings even if the other sensor is missing.
+ static inline void encoder_input_read(axis_encoder_fb_t *last)
+ {
++#if C3_ENCODER_LAYOUT == C3_PRIMARY_OFFAXIS_PAIR
++    axis_pair_t *pair=&last->pair;
++    const bool a=board_read_offaxis_a(&pair->a);
++    const bool b=board_read_offaxis_b(&pair->b);
++    pair->usable=(unsigned)a|((unsigned)b<<1);
++    pair->fresh=pair->usable;
++    last->pri_valid=false; // Axis owns conversion to mechanical angle.
++#else
+     last->pri_valid = board_read_primary(&last->pri_raw);
++#endif
+     last->sec_valid = board_read_secondary(&last->sec_raw);
+ }
+ 
+diff --git a/c3_app/platform/gd/gd_board.h b/c3_app/platform/gd/gd_board.h
+index cda8154..ddb8a14 100644
+--- a/c3_app/platform/gd/gd_board.h
++++ b/c3_app/platform/gd/gd_board.h
+@@ -3,7 +3,7 @@
+ #define IRQ_PRIORITY_RTOS_API 5u
+ #define IRQ_PRIORITY_RTOS 15u
+ #include <stdbool.h>
+-extern volatile uint32_t gd_diag[19], gd_stage;
++extern volatile uint32_t gd_diag[19], gd_stage, gd_gate_failure;
+ void gd_check_sampling(void);
+ bool gd_can_init(void);
+ void Peripherals_Init(void);
+diff --git a/c3_app/platform/gd/gd_gate.h b/c3_app/platform/gd/gd_gate.h
+index 49c5a53..736d1da 100644
+--- a/c3_app/platform/gd/gd_gate.h
++++ b/c3_app/platform/gd/gd_gate.h
+@@ -12,18 +12,41 @@ static inline void gd_gate_break(void)
+ }
+ 
+ // Caller serializes this short check with the ADC IRQ and verifies board readiness.
+-static inline bool gd_gate_arm(bool ready)
++typedef enum {
++    GATE_OK, GATE_STAGE, GATE_TRIPPED, GATE_INACTIVE, GATE_MOTOR_NTC,
++    GATE_DRIVER_NTC, GATE_LOCKED, GATE_BREAK, GATE_CONFIG, GATE_TIMER_OFF,
++    GATE_ADC0_TRIP, GATE_ADC1_TRIP, GATE_ADC0_WD, GATE_ADC1_WD,
++    GATE_ADC0_IRQ, GATE_ADC1_IRQ, GATE_POEN_READBACK
++} gd_gate_result_t;
++
++static inline gd_gate_result_t gd_gate_try(gd_gate_result_t pre)
+ {
+     uint32_t cfg = TIMER_CCHP(TIMER0);
+-    if (!ready || (TIMER_INTF(TIMER0)&TIMER_INTF_BRKIF) ||
+-        (cfg & (TIMER_CCHP_DTCFG | TIMER_CCHP_OAEN | TIMER_CCHP_IOS)) != (GD_DEAD | TIMER_CCHP_IOS) ||
+-        !(TIMER_CTL0(TIMER0)&TIMER_CTL0_CEN) ||
+-        ((ADC_STAT(ADC0)|ADC_STAT(ADC1)) & ADC_STAT_WDE) ||
+-        !(ADC_CTL0(ADC0)&ADC_CTL0_IWDEN) || !(ADC_CTL0(ADC1)&ADC_CTL0_IWDEN) ||
+-        !(ADC_CTL0(ADC0)&ADC_CTL0_WDEIE) || !(ADC_CTL0(ADC1)&ADC_CTL0_WDEIE)) {
+-        gd_gate_off();
+-        return false;
+-    }
++    if (pre != GATE_OK) return pre;
++    if (TIMER_INTF(TIMER0)&TIMER_INTF_BRKIF) return GATE_BREAK;
++    if ((cfg & (TIMER_CCHP_DTCFG | TIMER_CCHP_OAEN | TIMER_CCHP_IOS)) !=
++        (GD_DEAD | TIMER_CCHP_IOS)) return GATE_CONFIG;
++    if (!(TIMER_CTL0(TIMER0)&TIMER_CTL0_CEN)) return GATE_TIMER_OFF;
++    if (ADC_STAT(ADC0)&ADC_STAT_WDE) return GATE_ADC0_TRIP;
++    if (ADC_STAT(ADC1)&ADC_STAT_WDE) return GATE_ADC1_TRIP;
++    if (!(ADC_CTL0(ADC0)&ADC_CTL0_IWDEN)) return GATE_ADC0_WD;
++    if (!(ADC_CTL0(ADC1)&ADC_CTL0_IWDEN)) return GATE_ADC1_WD;
++    if (!(ADC_CTL0(ADC0)&ADC_CTL0_WDEIE)) return GATE_ADC0_IRQ;
++    if (!(ADC_CTL0(ADC1)&ADC_CTL0_WDEIE)) return GATE_ADC1_IRQ;
+     TIMER_CCHP(TIMER0) = cfg | TIMER_CCHP_POEN;
+-    return (TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN) != 0;
++#if defined(GD_FULL_A) || defined(GD_SHORT_BC)
++    // Serialize the peripheral write under continuous DMA. No second arm.
++    __DSB();
++    if (TIMER_INTF(TIMER0)&TIMER_INTF_BRKIF) return GATE_BREAK;
++    if (ADC_STAT(ADC0)&ADC_STAT_WDE) return GATE_ADC0_TRIP;
++    if (ADC_STAT(ADC1)&ADC_STAT_WDE) return GATE_ADC1_TRIP;
++#endif
++    return (TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN) ? GATE_OK : GATE_POEN_READBACK;
++}
++
++static inline gd_gate_result_t gd_gate_arm_checked(gd_gate_result_t pre)
++{
++    gd_gate_result_t result=gd_gate_try(pre);
++    if (result!=GATE_OK) gd_gate_off();
++    return result;
+ }
+diff --git a/c3_app/platform/gd/gd_ntc.h b/c3_app/platform/gd/gd_ntc.h
+index 1e0aadb..3c1d3b6 100644
+--- a/c3_app/platform/gd/gd_ntc.h
++++ b/c3_app/platform/gd/gd_ntc.h
+@@ -3,10 +3,15 @@
+ #include <stdint.h>
+ #include <string.h>
+ 
++#ifndef GD_MOTOR_R25
++#define GD_MOTOR_R25 10000
++#endif
++
++
+ // Only positive finite divider ratios 16/4079 .. 4079/16. Normalize the
+ // IEEE binary32 mantissa around 1, then log(m)=2*atanh((m-1)/(m+1)).
+ // |x| <= 0.172, so the omitted log tail is below 3.1e-8.
+-static inline float gd_driver_temp(unsigned raw)
++static inline float gd_ntc_temp(unsigned raw,float beta,float log_pull_ratio)
+ {
+     if (raw<16 || raw>4079) return NAN;
+     float m=(float)raw/(4095u-raw);
+@@ -18,5 +23,13 @@ static inline float gd_driver_temp(unsigned raw)
+     if (m>1.41421356f) { m*=.5f; ++e; }
+     float x=(m-1)/(m+1), t=x*x;
+     float log_ratio=e*0.69314718f+2*x*(1+t*(1.f/3+t*(1.f/5+t*(1.f/7+t/9))));
+-    return 1.f/(1.f/298.15f+log_ratio/3900.f)-273.15f;
++    return 1.f/(1.f/298.15f+(log_ratio+log_pull_ratio)/beta)-273.15f;
++}
++
++static inline float gd_driver_temp(unsigned raw) { return gd_ntc_temp(raw,3900.f,0); }
++static inline float gd_motor_temp(unsigned raw,unsigned r25)
++{
++    // R21 10k to 3.3 V, H11/H12 NTC to ground, B3950.
++    if (r25!=10000 && r25!=100000) return NAN;
++    return gd_ntc_temp(raw,3950.f,r25==10000?0.f:-2.302585093f);
+ }
+diff --git a/c3_app/platform/gd/gd_plan.h b/c3_app/platform/gd/gd_plan.h
+index 307b524..116dc63 100644
+--- a/c3_app/platform/gd/gd_plan.h
++++ b/c3_app/platform/gd/gd_plan.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "axis_sampling.h"
++#include "axis_current_limits.h"
+ #include "axis_timing.h"
+ #include <stdint.h>
+ #include <stdbool.h>
+@@ -11,28 +12,45 @@ enum { GD_TOP=120000000u/(2u*AXIS_FAST_HZ), GD_DEAD=60, GD_ADVANCE=48, GD_GUARD=
+ typedef struct {
+     unsigned first, second, third;
+     uint16_t cmp[3];
++    bool paired;
+ } gd_plan_t;
+ 
+ static inline bool gd_window(float amps, uint16_t *low, uint16_t *high)
+ {
+     // Reserve headroom near both rails. Never silently saturate an invalid setting.
+-    if (!(amps >= 1.f && amps <= 100.f)) return false;
++    if (!(amps >= 1.f && amps <= GD_WATCHDOG_MAX_A)) return false;
+     unsigned span = (unsigned)(amps * GD_CODES_PER_A);
++    if (span >= 2047u) return false;
+     *low = 2048u - span;
+     *high = 2048u + span;
+     return true;
+ }
+ 
++// 20 MHz ADC, 13.5 + 12.5 clocks per rank. The last aperture is
++// 3.90 us after the first. Reserve an extra 1 us for acquisition/trigger skew.
++enum { GD_PAIR_GUARD=GD_GUARD+3*26*6+120 };
++static inline uint32_t gd_pair_sequence(unsigned retained,unsigned pad)
++{
++    return (3u<<20)|retained|(pad<<5)|(retained<<10)|(retained<<15);
++}
++
+ static inline bool gd_plan(axis_pwm_duty_t old, axis_pwm_duty_t next, gd_plan_t *p)
+ {
+     const float duty[] = {next.duty_a, next.duty_b, next.duty_c};
+     const float prev[] = {old.duty_a, old.duty_b, old.duty_c};
++#ifdef GD_SCOPE_A
++    p->third=REBUILD_A;
++#else
+     p->third = axis_next_rebuild(old, next);
++#endif
+     p->first = p->third == 0 ? 1 : 0;
+     p->second = p->third == 2 ? 1 : 2;
++    p->paired=true;
+     for (unsigned i=0; i<3; i++) {
+         if (!(duty[i]>=0 && duty[i]<=1 && prev[i]>=0 && prev[i]<=1)) return false;
+         p->cmp[i] = (uint16_t)(duty[i]*GD_TOP + 0.5f);
++        if (i!=p->third && (p->cmp[i]>GD_TOP-GD_PAIR_GUARD ||
++                            prev[i]*GD_TOP>GD_TOP-GD_PAIR_GUARD)) p->paired=false;
+         if (i!=p->third && (p->cmp[i]>GD_TOP-GD_GUARD ||
+                             prev[i]*GD_TOP>GD_TOP-GD_GUARD)) return false;
+     }
+diff --git a/c3_app/platform/gd/kth.c b/c3_app/platform/gd/kth.c
+index c87a671..8790094 100644
+--- a/c3_app/platform/gd/kth.c
++++ b/c3_app/platform/gd/kth.c
+@@ -20,8 +20,12 @@ kth_status_t kth_angle(uint32_t frame, uint16_t *angle)
+ kth_status_t kth_read_reg(unsigned ch, uint8_t reg, uint8_t *value)
+ {
+     uint32_t rx;
+-    if (!kth_transfer(ch, 0x11000000u | ((uint32_t)reg << 16), &rx)) return KTH_TIMEOUT;
+-    if (rx >> 16) return KTH_HEADER;
++    // Only retry a stale header on startup register reads, never replay writes.
++    for (unsigned attempt=0; ; ++attempt) {
++        if (!kth_transfer(ch, 0x11000000u | ((uint32_t)reg << 16), &rx)) return KTH_TIMEOUT;
++        if (!(rx >> 16)) break;
++        if (attempt==2) return KTH_HEADER;
++    }
+     if ((crc_byte(0, rx >> 8) ^ 0x55u) != (uint8_t)rx) return KTH_CRC;
+     *value = (uint8_t)(rx >> 8);
+     return KTH_OK;
+@@ -35,16 +39,18 @@ kth_status_t kth_configure(unsigned ch, uint8_t axis)
+     uint8_t high;
+     kth_status_t status = kth_read_reg(ch, 7, &high);
+     if (status != KTH_OK) return status;
++    // N32 settings on both sensors: plane, FW=0x66, RAM_HYS=0.
++    const unsigned count = 4u;
+     const uint8_t addr[] = {0x19, 0x0d, 6, 7};
+     const uint8_t value[] = {axis, 0x66, 0, high & 0x80u};
+     uint32_t rx;
+     if (!kth_transfer(ch, 0x20240101u, &rx)) status = KTH_TIMEOUT;
+-    for (unsigned i = 0; i < sizeof addr && status == KTH_OK; ++i) {
++    for (unsigned i = 0; i < count && status == KTH_OK; ++i) {
+         uint32_t cmd = 0x33000000u | ((uint32_t)addr[i] << 16) | ((uint32_t)value[i] << 8);
+         if (!kth_transfer(ch, cmd, &rx)) status = KTH_TIMEOUT;
+     }
+     if (!kth_transfer(ch, 0x20241231u, &rx)) return KTH_TIMEOUT;
+-    for (unsigned i = 0; i < sizeof addr && status == KTH_OK; ++i) {
++    for (unsigned i = 0; i < count && status == KTH_OK; ++i) {
+         uint8_t actual;
+         status = kth_read_reg(ch, addr[i], &actual);
+         if (status == KTH_OK && actual != value[i]) status = KTH_VERIFY;
+@@ -62,12 +68,22 @@ kth_status_t kth_setup_axis(unsigned i, uint8_t plane, uint8_t *actual)
+     return plane && *actual != plane ? KTH_VERIFY : KTH_OK;
+ }
+ 
+-void kth_decode(kth_sample_t *s, const volatile uint16_t words[][2], const uint32_t *start)
++void kth_decode(kth_sample_t *s, const volatile uint16_t words[][2], const uint32_t *start, unsigned received)
+ {
++    const unsigned previous=s->valid;
+     s->valid = 0;
+     for (unsigned i = 0; i < KTH_COUNT; ++i) {
+         kth_channel_t *ch = &s->channel[i];
++        if (!GD_KTH_ENABLE_A && i==KTH_A) {
++            ch->status=KTH_DISABLED;
++            continue;
++        }
+         uint32_t frame = ((uint32_t)words[i][0] << 16) | words[i][1];
++        if (!(received&(1u<<i))) {
++            ++ch->timeout;
++            ch->status=KTH_TIMEOUT;
++            continue;
++        }
+         ch->start_cycles = start[i];
+         ch->status = kth_angle(frame, &ch->raw);
+         if (ch->status == KTH_OK) {
+@@ -77,5 +93,6 @@ void kth_decode(kth_sample_t *s, const volatile uint16_t words[][2], const uint3
+         } else if (ch->status == KTH_HEADER) ch->header_errors++;
+         else ch->crc_errors++;
+     }
++    s->usable = s->valid | previous;
+     s->sequence++;
+ }
+diff --git a/c3_app/platform/gd/kth.h b/c3_app/platform/gd/kth.h
+index 9dd76f7..bf63fec 100644
+--- a/c3_app/platform/gd/kth.h
++++ b/c3_app/platform/gd/kth.h
+@@ -2,9 +2,13 @@
+ #include <stdint.h>
+ #include <stdbool.h>
+ 
++// Temporary B/C acquisition. Keep the A slot and ABI for dual calibration.
++#ifndef GD_KTH_ENABLE_A
++#define GD_KTH_ENABLE_A 0
++#endif
+ enum { KTH_A, KTH_B, KTH_C, KTH_COUNT };
+ enum { KTH_YZ = 3, KTH_XZ = 5, KTH_XY = 6, KTH_4Z = 8 };
+-typedef enum { KTH_OK, KTH_TIMEOUT, KTH_HEADER, KTH_CRC, KTH_VERIFY } kth_status_t;
++typedef enum { KTH_OK, KTH_TIMEOUT, KTH_HEADER, KTH_CRC, KTH_VERIFY, KTH_DISABLED } kth_status_t;
+ 
+ typedef struct {
+     uint32_t good, timeout, header_errors, crc_errors;
+@@ -15,7 +19,7 @@ typedef struct {
+ 
+ typedef struct {
+     uint32_t sequence;
+-    uint8_t valid;
++    uint8_t valid, usable; // fresh vs fresh or held for just one period
+     kth_channel_t channel[KTH_COUNT];
+ } kth_sample_t;
+ 
+@@ -30,13 +34,14 @@ kth_status_t kth_configure(unsigned ch, uint8_t axis);
+ #define GD_KTH_A_AXIS 0
+ #endif
+ #ifndef GD_KTH_B_AXIS
+-#define GD_KTH_B_AXIS 0
++#define GD_KTH_B_AXIS KTH_4Z
+ #endif
+ kth_status_t kth_setup_axis(unsigned i, uint8_t plane, uint8_t *actual);
+-void kth_decode(kth_sample_t *s, const volatile uint16_t words[][2], const uint32_t *start);
++void kth_decode(kth_sample_t *s, const volatile uint16_t words[][2], const uint32_t *start, unsigned received);
+ void kth_dma_init(void);
+-void kth_dma_start(void);
++void kth_dma_take(kth_sample_t *sample);
+ void kth_dma_abort(void);
+-void kth_dma_publish(kth_sample_t *sample);
+-void gd_encoder_done(bool ok);
+ void kth_bus_init(void);
++#ifdef GD_KTH_RTT
++bool kth_read_bc_parallel(uint32_t *b,uint32_t *c);
++#endif
+diff --git a/gd/gd.mk b/gd/gd.mk
+index 65b7245..60df7d4 100644
+--- a/gd/gd.mk
++++ b/gd/gd.mk
+@@ -14,6 +14,173 @@ NAMES := $(COMMON) iap gd_iap
+ PACK := --max-size 7168
+ else
+ TARGET := gd_app
++ifeq ($(PAIR_TEST),1)
++ifneq ($(filter 1,$(SWEEP) $(ZERO) $(ADC_TEST) $(BURST) $(VREF)),)
++$(error PAIR_TEST requires isolated inputs)
++endif
++BUILD := build/gd_pair
++TARGET := gd_pair
++CPPFLAGS += -DGD_PAIR_TEST
++endif
++ifeq ($(BURST),1)
++ifneq ($(filter 1,$(ADC_TEST) $(SWEEP) $(ZERO)),)
++$(error BURST is standalone)
++endif
++BUILD := build/gd_burst
++TARGET := gd_burst
++CPPFLAGS += -DGD_BURST
++ifeq ($(VREF),1)
++BUILD := build/gd_vref
++TARGET := gd_vref
++CPPFLAGS += -DGD_VREF
++endif
++endif
++ifeq ($(ADC_TEST),1)
++ifneq ($(filter 1,$(SWEEP) $(ZERO)),)
++$(error ADC_TEST cannot be combined with a bridge test)
++endif
++BUILD := build/gd_adc
++TARGET := gd_adc
++CPPFLAGS += -DGD_ADC_TEST
++endif
++ifeq ($(SCOPE_A),1)
++ifneq ($(TARGET),gd_app)
++$(error SCOPE_A needs a dedicated App)
++endif
++ifneq ($(filter 1,$(SWEEP) $(ZERO) $(EDGE) $(FULL_A) $(SHORT_BC) $(ID_DRAG)),)
++$(error SCOPE_A cannot be combined)
++endif
++TARGET := gd_scope_a
++ifeq ($(SCOPE_200),1)
++TARGET := gd_scope_200
++CPPFLAGS += -DGD_SCOPE_200
++ifeq ($(FIT),1)
++TARGET := gd_fit
++CPPFLAGS += -DGD_FIT
++endif
++endif
++BUILD := build/$(TARGET)
++CPPFLAGS += -DGD_SWEEP -DGD_ID_DRAG -DGD_SHORT_BC -DGD_A2_RUN -DGD_FULL_A -DGD_SCOPE_A
++COMMON += gd_sweep
++endif
++ifeq ($(ID_DRAG),1)
++ifneq ($(TARGET),gd_app)
++$(error ID_DRAG requires a dedicated App)
++endif
++ifneq ($(filter 1,$(SWEEP) $(ZERO) $(EDGE) $(SHORT_BC) $(KTH_RTT) $(KTH_RTT_20K)),)
++$(error ID_DRAG cannot be mixed with other bench images)
++endif
++TARGET := gd_id_drag
++ifeq ($(DRAG_ABC),1)
++TARGET := gd_drag_abc
++CPPFLAGS += -DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=8 -DGD_KTH_B_AXIS=8 -DGD_KTH_C_AXIS=8
++endif
++BUILD := build/$(TARGET)
++CPPFLAGS += -DGD_SWEEP -DGD_ID_DRAG -DGD_SHORT_BC -DGD_A2_RUN
++COMMON += gd_sweep
++endif
++ifeq ($(FLUX_SHORT),1)
++override FLUX_PROBE := 1
++endif
++ifeq ($(FLUX_PROBE),1)
++override VPROBE := 1
++endif
++ifeq ($(VPROBE),1)
++ifneq ($(TARGET),gd_app)
++$(error VPROBE is standalone)
++endif
++ifneq ($(filter 1,$(SWEEP) $(KTH_RTT) $(KTH_RTT_20K) $(KTH_ABC) $(ZERO) $(EDGE) $(FULL_A)),)
++$(error VPROBE incompatible build)
++endif
++ifeq ($(FLUX_PROBE),1)
++FLUX_PERCENT ?= 100
++FLUX_DIV ?= 1
++TARGET := gd_flux_probe
++ifneq ($(FLUX_PERCENT)_$(FLUX_DIV),100_1)
++TARGET := gd_flux_probe_$(FLUX_PERCENT)_$(FLUX_DIV)
++endif
++ifeq ($(FLUX_SHORT),1)
++TARGET := $(TARGET)_short
++CPPFLAGS += -DGD_FLUX_SHORT
++endif
++CPPFLAGS += -DGD_FLUX_PERCENT=$(FLUX_PERCENT) -DGD_FLUX_DIV=$(FLUX_DIV)
++CPPFLAGS += -DGD_FLUX_PROBE -DGD_DYNAMIC_PAIR
++else
++TARGET := gd_vprobe
++endif
++BUILD := build/$(TARGET)
++CPPFLAGS += -DGD_SWEEP -DGD_SHORT_BC -DGD_A2_RUN -DGD_VPROBE
++COMMON += gd_sweep
++endif
++ifeq ($(SWEEP),1)
++BUILD := build/gd_sweep
++TARGET := gd_sweep
++CPPFLAGS += -DGD_SWEEP
++COMMON += gd_sweep
++ifeq ($(SHORT_BC),1)
++ifneq ($(filter 1,$(ZERO) $(FULL_A) $(EDGE)),)
++$(error SHORT_BC requires normal three-phase sampling)
++endif
++BUILD := build/gd_short_bc
++TARGET := gd_short_bc
++CPPFLAGS += -DGD_SHORT_BC
++ifeq ($(A2_RUN),1)
++BUILD := build/gd_a2_run
++TARGET := gd_a2_run
++CPPFLAGS += -DGD_A2_RUN
++ifeq ($(OBSERVE20),1)
++ifeq ($(SLOW_RAMP),1)
++$(error OBSERVE20 requires a fixed voltage plateau)
++endif
++BUILD := build/gd_observe20
++TARGET := gd_observe20
++CPPFLAGS += -DGD_OBSERVE20
++ifeq ($(PLANE_TEST),1)
++PLANE_B ?= 8
++PLANE_C ?= 8
++TARGET := gd_plane_$(PLANE_B)_$(PLANE_C)
++BUILD := build/$(TARGET)
++CPPFLAGS += -DGD_PLANE_TEST -DGD_KTH_B_AXIS=$(PLANE_B) -DGD_KTH_C_AXIS=$(PLANE_C)
++endif
++endif
++ifeq ($(SLOW_RAMP),1)
++BUILD := build/gd_slow_ramp
++TARGET := gd_slow_ramp
++CPPFLAGS += -DGD_SLOW_RAMP
++ifeq ($(RAMP300),1)
++BUILD := build/gd_ramp300
++TARGET := gd_ramp300
++CPPFLAGS += -DGD_RAMP300
++endif
++endif
++endif
++endif
++ifeq ($(ZERO),1)
++BUILD := build/gd_zero
++TARGET := gd_zero
++CPPFLAGS += -DGD_ZERO
++ifeq ($(EDGE),1)
++BUILD := build/gd_edge
++TARGET := gd_edge
++CPPFLAGS += -DGD_EDGE
++ifeq ($(EDGE10),1)
++BUILD := build/gd_edge10
++TARGET := gd_edge10
++CPPFLAGS += -DGD_EDGE10
++ifeq ($(PHASE_A),1)
++BUILD := build/gd_phase_a
++TARGET := gd_phase_a
++CPPFLAGS += -DGD_PHASE_A
++ifeq ($(FULL_A),1)
++BUILD := build/gd_full_a
++TARGET := gd_full_a
++CPPFLAGS += -DGD_FULL_A
++endif
++endif
++endif
++endif
++endif
++endif
+ ARCH += -mfpu=fpv4-sp-d16 -mfloat-abi=hard
+ RTT := third_party/rtt
+ RTOS := third_party/freertos
+@@ -28,8 +195,75 @@ PACK := --app --max-size 57344
+ vpath %.c axis platform/gd $(RTT) $(RTOS) $(PORT)
+ vpath %.S $(RTT)
+ endif
+-OBJECTS := $(addprefix $(BUILD)/,$(addsuffix .o,$(NAMES)))
++ifeq ($(ABC_RAW),1)
++ifneq ($(TARGET),gd_app)
++$(error ABC_RAW requires an isolated App)
++endif
++TARGET := kth_abc_raw
++BUILD := build/$(TARGET)
++CPPFLAGS += -DGD_KTH_FAST_RTT -DGD_ABC_RAW -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=8 -DGD_KTH_B_AXIS=8 -DGD_KTH_C_AXIS=8
++endif
++ifeq ($(ABC_RTT),1)
++ifneq ($(TARGET),gd_app)
++$(error ABC_RTT requires an isolated App)
++endif
++TARGET := kth_abc_check
++BUILD := build/$(TARGET)
++CPPFLAGS += -DGD_KTH_FAST_RTT -DGD_ABC_CHECK -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=8 -DGD_KTH_B_AXIS=8 -DGD_KTH_C_AXIS=8
++endif
++ifeq ($(KTH_RTT),1)
++ifneq ($(TARGET),gd_app)
++$(error KTH_RTT requires an isolated App)
++endif
++BUILD := build/kth_fast
++TARGET := kth_fast
++CPPFLAGS += -DGD_KTH_FAST_RTT
++endif
++ifeq ($(KTH_RTT_20K),1)
++ifneq ($(TARGET),gd_app)
++$(error KTH_RTT is an isolated App only)
++endif
++BUILD := build/kth_rtt
++TARGET := kth_rtt
++CPPFLAGS += -DGD_KTH_RTT
++NAMES := startup vectors kth_rtt kth kth_bus system_gd32c10x gd32c10x_gpio gd32c10x_rcu gd32c10x_spi gd32c10x_misc SEGGER_RTT SEGGER_RTT_ASM_ARMv7M
++endif
+ ifeq ($(TARGET),gd_app)
++CPPFLAGS += -DGD_DYNAMIC_PAIR
++endif
++ifeq ($(DUAL_BENCH),1)
++ifneq ($(TARGET),gd_fit)
++$(error DUAL_BENCH requires SCOPE_A=1 SCOPE_200=1 FIT=1)
++endif
++TARGET := gd_dual_fit
++BUILD := build/$(TARGET)
++CPPFLAGS := $(filter-out -DGD_FULL_A,$(CPPFLAGS)) -DGD_DYNAMIC_PAIR -DGD_DUAL_BENCH
++endif
++ifeq ($(ENC_HOLD),1)
++ifneq ($(TARGET),gd_dual_fit)
++$(error ENC_HOLD requires DUAL_BENCH)
++endif
++ifeq ($(ENC_60),1)
++TARGET := gd_enc60
++CPPFLAGS += -DGD_ENC_60
++else
++TARGET := gd_enc_hold
++endif
++BUILD := build/$(TARGET)
++CPPFLAGS += -DGD_ENC_HOLD
++endif
++ifeq ($(CONSOLE),1)
++ifneq ($(TARGET),gd_app)
++$(error CONSOLE cannot be combined with diagnostic builds)
++endif
++TARGET := gd_console
++BUILD := build/$(TARGET)
++CPPFLAGS += -DGD_CONSOLE -DGD_SHORT_BC -DGD_A2_RUN
++CPPFLAGS += -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=8 -DGD_KTH_B_AXIS=8 -DGD_KTH_C_AXIS=8
++NAMES += gd_console_ident axis_joint
++endif
++OBJECTS := $(addprefix $(BUILD)/,$(addsuffix .o,$(NAMES)))
++ifeq ($(filter gd_boot kth_rtt,$(TARGET)),)
+ include third_party/flashdb/flashdb.mk
+ OBJECTS := $(filter-out $(BUILD)/fal.o $(BUILD)/fal_flash.o $(BUILD)/fal_partition.o,$(OBJECTS)) $(BUILD)/gd_fal.o
+ endif
+diff --git a/gd/gd_flash.h b/gd/gd_flash.h
+index 31b9e21..f8c143f 100644
+--- a/gd/gd_flash.h
++++ b/gd/gd_flash.h
+@@ -13,17 +13,26 @@ static inline void gd_begin(void)
+     fmc_unlock();
+     fmc_flag_clear(FMC_FLAG_END | FMC_FLAG_WPERR | FMC_FLAG_PGAERR | FMC_FLAG_PGERR);
+ }
++#if defined(GD_CONSOLE) && defined(__arm__)
++bool gd_flash_pause(void);
++bool gd_flash_resume(bool ok);
++#else
++static inline bool gd_flash_pause(void) { return true; }
++static inline bool gd_flash_resume(bool ok) { return ok; }
++#endif
+ static inline bool gd_erase(uint32_t addr)
+ {
+     if (addr % C3_PAGE_SIZE || !gd_range(addr, C3_PAGE_SIZE, C3_REQUEST_BASE, 0x08020000u)) return false;
++    if (!gd_flash_pause()) return false;
+     gd_begin();
+     const bool ok = fmc_page_erase(addr) == FMC_READY;
+     fmc_lock();
+-    return ok;
++    return gd_flash_resume(ok);
+ }
+ static inline bool gd_write(uint32_t addr, const uint8_t *src, size_t len)
+ {
+     if ((addr | len) & 7u || !gd_range(addr, len, C3_REQUEST_BASE, 0x08020000u)) return false;
++    if (!gd_flash_pause()) return false;
+     gd_begin();
+     fmc_program_width_set(FMC_PROG_W_32B);
+     size_t offset = 0;
+@@ -33,5 +42,5 @@ static inline bool gd_write(uint32_t addr, const uint8_t *src, size_t len)
+         if (word != UINT32_MAX && fmc_word_program(addr + offset, word) != FMC_READY) break;
+     }
+     fmc_lock();
+-    return offset == len && memcmp((const void *)addr, src, len) == 0;
++    return gd_flash_resume(offset == len && memcmp((const void *)addr, src, len) == 0);
+ }

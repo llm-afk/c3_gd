@@ -1,0 +1,23 @@
+{
+  "id_a": 30,
+  "rpm": 600,
+  "hz": 10000,
+  "initial_b_ctrl": 8,
+  "manual_b_mtp": 0,
+  "hold_ms": 24200,
+  "mask": 2,
+  "ctrl": 8,
+  "voltage": [
+    20,
+    70
+  ],
+  "words": 38,
+  "gain": [
+    "0xB4",
+    "0xB4",
+    "0x00"
+  ],
+  "rtt": 536888692,
+  "boot_size": 1911,
+  "sha256": "af586c485a4669ae004d060699b9bf62fae3fc2029647d334e76d2b4c0d6834e"
+}
