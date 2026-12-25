@@ -50,7 +50,7 @@ def capture(j,path,meta,stop,say,seconds=None):
             discard+=n
             if n==0 and discard and discard%SIZE==0:break
             if stop.is_set():return
-            if time.monotonic()-last>5:raise RuntimeError('等待示波器帧超时')
+            if time.monotonic()-last>5:raise RuntimeError('等待数据帧超时')
             if not n:time.sleep(.001)
         last=time.monotonic()
         with (path/'samples.bin').open('xb',buffering=0) as f:
@@ -95,18 +95,18 @@ def cycle(p,j,path,stop,say,expected=None,seconds=None):
         say('发现上次未完成的任务，仅恢复原程序')
         s.restore(p,j,old_task,say)
         return
-    for root in (HERE.parent/'编码器校准工装'/'records',HERE.parents[3]/'编码器校准工装'/'repo'/'3.Software'/'编码器校准工装'/'records'):
-        s.check(not pending(root,uid),'请先在编码器校准工装恢复此板')
+    for root in (HERE.parent/'编码器校准'/'records',HERE.parents[3]/'编码器校准'/'repo'/'3.Software'/'编码器校准'/'records'):
+        s.check(not pending(root,uid),'请先在编码器校准恢复此板')
     meta=json.loads((HERE/'scope.json').read_text())
     data=(HERE/'scope.bin').read_bytes()
-    s.check(meta['hz']==HZ and meta['fmt']=='<II9fIHH' and meta['sha256']==s.SHA(data),'示波器镜像校验失败')
+    s.check(meta['hz']==HZ and meta['fmt']=='<II9fIHH' and meta['sha256']==s.SHA(data),'参数查看镜像校验失败')
     pair=p.images(data[:meta['boot_size']],data[8192:])
     say('正在双读备份 128 KiB')
     original=s.dump(p,j)
     s.check(s.dump(p,j)==original and original[7168:7184]==b'\xff'*16,'Flash 不稳定或存在升级请求')
     image=bytearray(original)
     for _,addr,block in pair:image[addr-s.BASE:addr-s.BASE+len(block)]=block
-    s.check(image!=original,'当前已是示波器固件，请先核对备份')
+    s.check(image!=original,'当前已是参数查看固件，请先核对备份')
     s.sync_write(path/'original.bin',original)
     s.sync_write(path/'backup.json',json.dumps(dict(uid=uid,sha256=s.SHA(original),scope=meta,channels=LABELS)).encode())
     if stop.is_set():return
@@ -115,7 +115,7 @@ def cycle(p,j,path,stop,say,expected=None,seconds=None):
     s.sync_write(path/'restore.required',uid.encode())
     try:
         if stop.is_set():return
-        say('正在装入失能示波器固件')
+        say('正在装入失能参数查看固件')
         s.write(p,j,uid,bytes(image))
         if stop.is_set():return
         j.reset(halt=False);time.sleep(.6);s.idle(j)

@@ -5,7 +5,7 @@ here=Path(__file__).resolve().parent
 scope=here
 here=scope.parent/'encoder_fixture'
 src=here.parent
-out=src.parent/'3.Software/九路示波器'
+out=src.parent/'3.Software/参数查看'
 def change(file,*pairs):
  t=file.read_text(encoding='utf-8-sig')
  for a,b in pairs:

@@ -29,14 +29,14 @@ def button(label,fn):
 class Scope(W.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('C3 GD    /    九路示波器')
+        self.setWindowTitle('C3 GD    /    参数查看')
         self.resize(1410,910);self.setMinimumSize(935,620)
         self.proc=None;self.closing=False;self.rec=None;self.frozen=None;self.seen=0
         self.path=ROOT;self.exporting=False;self.err='';self.uid=''
         panel=W.QWidget();self.setCentralWidget(panel)
         lay=W.QVBoxLayout(panel);lay.setContentsMargins(16,12,16,10)
         head=W.QHBoxLayout();lay.addLayout(head)
-        title=W.QLabel('C3  /  九路示波器');title.setStyleSheet('color:#ecf5fc;font-size:17pt;font-weight:700')
+        title=W.QLabel('C3  /  参数查看');title.setStyleSheet('color:#ecf5fc;font-size:17pt;font-weight:700')
         head.addWidget(title);head.addStretch()
         self.adc=button('NTC 原码',self.home);self.adc.setCheckable(True)
         self.span=W.QComboBox()
@@ -156,7 +156,7 @@ class Scope(W.QMainWindow):
     def connect_board(self):
         if self.proc:
             self.stop.set();self.go.setEnabled(False);self.state.setText('正在停止并恢复，请保持供电与连接');return
-        if W.QMessageBox.question(self,'连接示波器','请确认 GD32C103CB 已失能、供电稳定、现场隔离、无其他控制端。\n将备份 128 KiB 并换刷失能固件，断开后恢复校验并复位暂停。\n若上次恢复中断，本次仅恢复原程序。',W.QMessageBox.Ok|W.QMessageBox.Cancel,W.QMessageBox.Cancel)!=W.QMessageBox.Ok:return
+        if W.QMessageBox.question(self,'连接设备','请确认 GD32C103CB 已失能、供电稳定、现场隔离、无其他控制端。\n将备份 128 KiB 并换刷失能固件，断开后恢复校验并复位暂停。\n若上次恢复中断，本次仅恢复原程序。',W.QMessageBox.Ok|W.QMessageBox.Cancel,W.QMessageBox.Cancel)!=W.QMessageBox.Ok:return
         self.begin()
     def begin(self,expected=None,seconds=None):
         self.path=ROOT/datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
