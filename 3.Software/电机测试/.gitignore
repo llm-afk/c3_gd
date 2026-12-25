@@ -3,3 +3,4 @@ __pycache__/
 /.venv/
 
 /烧录记录/
+/app/encoder_calibration/records/

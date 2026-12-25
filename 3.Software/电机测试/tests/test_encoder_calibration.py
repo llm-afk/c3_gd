@@ -1,0 +1,87 @@
+import queue
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from PySide6.QtWidgets import QApplication
+
+from app.encoder_calibration import station
+from app.ui.encoder_calibration import EncoderCalibrationPage
+from app.ui.window import Window
+
+
+class EncoderCalibrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_worker_cycle_rejects_single_lane_before_touching_probe(self):
+        probe = SimpleNamespace(lane=1, params=((2, 0x0C), (2, 0x14)))
+        with self.assertRaisesRegex(RuntimeError, "只支持 A/B 同时校准"):
+            station.cycle(None, None, None, lambda *_: None,
+                          threading.Event(), probe, lambda *_: None)
+
+    def test_page_exposes_only_ab_joint_mode_and_starts_idle(self):
+        page = EncoderCalibrationPage()
+        try:
+            self.assertEqual(len(page.profile_fields), 2)
+            self.assertEqual(page.go.text(), "连接检测")
+            self.assertTrue(page.go.isEnabled())
+            self.assertFalse(page.stop_btn.isEnabled())
+            self.assertEqual([p[0] for p in page.profile()], [2, 2])
+        finally:
+            page.timer.stop()
+            page.deleteLater()
+
+    def test_page_event_state_and_finish(self):
+        page = EncoderCalibrationPage()
+        try:
+            page.timer.stop()
+            page.events = queue.Queue()
+            page.stop = threading.Event()
+            page.gate = SimpleNamespace(valid=3, request=0, decision=0)
+            with tempfile.TemporaryDirectory() as tmp:
+                page.path = Path(tmp)
+                page.events.put(("phase", "测试阶段"))
+                page.events.put(("channels", ["正常", "正常", "正常"]))
+                page.events.put(("ready", 3))
+                page.poll()
+                self.assertEqual(page.banner.text(), "测试阶段")
+                self.assertIn("正常", page.cards[0].text())
+                self.assertEqual(page.go.text(), "开始校准 A/B")
+                self.assertTrue(page.go.isEnabled())
+                page.events.put(("end", None))
+                page.poll()
+                self.assertEqual(page.go.text(), "重新检测")
+                self.assertIn("未确认恢复", page.banner.text())
+        finally:
+            page.deleteLater()
+
+    def test_window_loads_page_lazily_and_mutually_excludes_flash(self):
+        w = Window(auto=False)
+        try:
+            w.timer.stop()
+            self.assertIsNone(w.encoder_calib)
+            w.bar.tabs.setCurrentIndex(w.panels.index(w.motor_test))
+            self.app.processEvents()
+            self.assertIsInstance(w.encoder_calib, EncoderCalibrationPage)
+            self.assertIs(w.motor_test.currentWidget(), w.encoder_calib)
+            self.assertTrue(w.flash_available())
+            w.encoder_calib.busy = True
+            self.assertFalse(w.flash_available())
+            w.encoder_calib.busy = False
+        finally:
+            w.worker = None
+            w.close()
+
+    def test_no_jlink_modules_imported_by_can_startup(self):
+        import sys
+        # CAN-only usage must not import pylink merely because the calibration
+        # page exists in the same executable.
+        self.assertNotIn("app.encoder_calibration.probe", sys.modules)
+
+
+if __name__ == "__main__":
+    unittest.main()

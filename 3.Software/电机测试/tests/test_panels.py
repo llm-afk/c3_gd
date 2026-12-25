@@ -51,7 +51,9 @@ class PanelTests(unittest.TestCase):
         self.switch(3)
         self.link.closing.set.assert_called_once()
         self.assertFalse(self.win.retry_usb)
-        self.assertFalse(self.win.flash.available())
+        # Offline CAN discovery (including a blank target with no CANable)
+        # must not disable J-Link first-time programming.
+        self.assertTrue(self.win.flash.available())
         self.link.process.is_alive.return_value = False
         self.link.drain_events.return_value = []
         self.win.poll()

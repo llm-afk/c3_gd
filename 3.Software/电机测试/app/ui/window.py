@@ -198,11 +198,14 @@ class Window(W.QWidget):
         self.flash = None
         self.flash_page = W.QStackedWidget()
         self.pages.insertWidget(3, self.flash_page)
-        self.motor_test = W.QFrame()
-        self.motor_test.setObjectName("panel")
-        empty = W.QLabel("单关节测试 · 暂无测试项目")
+        # The encoder-calibration page is loaded on first tab activation: its
+        # NumPy/Matplotlib/J-Link stack is not needed for CAN-only startup.
+        self.encoder_calib = None
+        self.motor_test = W.QStackedWidget()
+        empty = W.QLabel("编码器校准 · 点击页签加载")
         empty.setStyleSheet("color:#95a7bc")
-        W.QVBoxLayout(self.motor_test).addWidget(empty, 0, Qt.AlignCenter)
+        empty.setAlignment(Qt.AlignCenter)
+        self.motor_test.addWidget(empty)
         self.pages.addWidget(self.motor_test)
         self.panels = (self.control, self.parameters, self.iap, self.flash_page, self.probe_pages, self.motor_test)
         self.floating = {}
@@ -299,6 +302,19 @@ class Window(W.QWidget):
         if (panel is self.flash_page and not self.online and not self.busy
                 and not self.iap.active and not self.quitting and not self.last_connection):
             self.disconnect_can()
+        if panel is self.motor_test and self.encoder_calib is None:
+            try:
+                from app.ui.encoder_calibration import EncoderCalibrationPage
+                self.encoder_calib = EncoderCalibrationPage(self.disconnect_can)
+                panel.addWidget(self.encoder_calib)
+                panel.setCurrentWidget(self.encoder_calib)
+            except (ImportError, OSError) as exc:
+                note = W.QLabel(f"编码器校准无法加载，CAN 功能仍可使用。\\n{exc}")
+                note.setAlignment(Qt.AlignCenter)
+                note.setTextFormat(Qt.PlainText)
+                panel.addWidget(note)
+                panel.setCurrentWidget(note)
+            return
         if panel not in (self.flash_page, self.probe_pages) or panel.count():
             return
         try:
@@ -326,13 +342,18 @@ class Window(W.QWidget):
 
     def flash_available(self):
         """J-Link batch flashing is independent of CANable presence/discovery."""
-        return not (self.online or self.iap.active or self.busy or self.quitting)
+        return not (self.online or self.iap.active or self.busy or self.quitting
+                    or getattr(self, "encoder_calib", None) is not None
+                    and self.encoder_calib.busy)
 
     def flash_running(self, running):
         # Stop an offline CAN discovery/retry loop while SWD flashes the MCU.
         # If CAN is online, flash_available() has already refused the start.
         if running and not self.online and (self.worker or self.retry_usb):
             self.disconnect_can()
+        cal = getattr(self, "encoder_calib", None)
+        if cal is not None:
+            cal.set_external_busy(bool(running))
 
     def detach_panel(self, index, point):
         tabs = self.bar.tabs
@@ -812,6 +833,13 @@ class Window(W.QWidget):
             if self.flash.start.isEnabled():
                 self.flash.toggle()
             self.flash.job.finished.connect(self.close, Qt.UniqueConnection)
+            return
+        cal = getattr(self, "encoder_calib", None)
+        if cal is not None and cal.busy:
+            event.ignore()
+            cal.finished.connect(self.close, Qt.UniqueConnection)
+            if not cal.stop.is_set():
+                cal.request_stop()
             return
         self.retry_usb = False
         self.quitting = True
