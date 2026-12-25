@@ -22,8 +22,8 @@ enum {
  * the PI accumulator after anti-windup correction, and antiwindup_* is this
  * tick's back-calculation increment.  A request/applied difference identifies
  * vector-limit activity; the prior integral is integral - antiwindup.
- * vbus_v is the 100 Hz filtered ADC used by the loop; vbus_raw_v is the
- * unfiltered 10 kHz ADC value kept in gd_bus_raw.
+ * vbus_v is the vfc-low-passed, 3-sample-median-filtered ADC used by the
+ * loop; vbus_raw_v is the unfiltered 10 kHz ADC value kept in gd_bus_raw.
  */
 typedef struct __attribute__((packed)) {
     uint16_t magic;

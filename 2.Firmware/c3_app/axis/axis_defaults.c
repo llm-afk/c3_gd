@@ -64,7 +64,7 @@ axis_current_cfg_t axis_current_cfg = {
 #endif
 #ifdef GD_CONSOLE
     .ifc = 2000.f,
-    .vfc = 100.f,
+    .vfc = 200.f,
     .mfc = 100.f,
     .bfc = 100.f,
     .dead_ns = 200.f, // Default compensation time in ns.

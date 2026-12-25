@@ -22,7 +22,7 @@ typedef struct {
     float pwm_delay_s;     // 从电流采样到输出电压生效的延迟，0 表示不补偿
 #ifdef GD_CONSOLE
     float ifc; // D/Q 电流低通 (Hz)
-    float vfc; // 母线电压低通 (Hz)
+    float vfc; // 母线电压：原始3点中值后的一阶低通 (Hz)
     float mfc; // 电机温度低通 (Hz)
     float bfc; // 驱动温度低通 (Hz)
     float dead_ns;  // Effective dead time for feedforward only, never TIMER0.

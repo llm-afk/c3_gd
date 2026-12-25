@@ -160,10 +160,22 @@ static float filtered_bus(float v)
 {
     static bool ready;
     static float y;
+    static float prev1, prev2;
     gd_bus_raw=v;
-    if(!isfinite(v)){ready=false;return v;}
-    if(!ready || fabsf(v-y)<.0001f)y=v;
-    else {static axis_pole_t bus_pole; y+=axis_pole(&bus_pole,axis_current_cfg.vfc,AXIS_FAST_HZ)*(v-y);}
+    if(!isfinite(v)){ready=false;prev1=prev2=v;return v;}
+    float median=v;
+    if(!ready){prev1=prev2=v;}
+    else {
+        float a=prev2,b=prev1,c=v;
+        if(a>b){float t=a;a=b;b=t;}
+        if(b>c){float t=b;b=c;c=t;}
+        if(a>b){float t=a;a=b;b=t;}
+        median=b;
+        prev2=prev1;
+        prev1=v;
+    }
+    if(!ready || fabsf(median-y)<.0001f)y=median;
+    else {static axis_pole_t bus_pole; y+=axis_pole(&bus_pole,axis_current_cfg.vfc,AXIS_FAST_HZ)*(median-y);}
     ready=true;
     return y;
 }
