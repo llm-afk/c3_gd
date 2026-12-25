@@ -33,7 +33,7 @@ class EncoderCalibrationTests(unittest.TestCase):
             self.assertEqual([p[0] for p in page.profile()], [2, 2])
             self.assertIsNotNone(page.live_wave)
             self.assertGreaterEqual(page.live_wave.minimumHeight(), 108)
-            self.assertLessEqual(page.live_wave.maximumHeight(), 124)
+            self.assertEqual(page.live_wave.maximumHeight(), 156)
         finally:
             page.timer.stop()
             page.deleteLater()

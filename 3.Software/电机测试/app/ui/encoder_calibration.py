@@ -91,7 +91,7 @@ class LiveWave(W.QWidget):
     """
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(124)
+        self.setFixedHeight(156)
         self.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Fixed)
         self.reset()
 
@@ -258,17 +258,13 @@ class EncoderCalibrationPage(W.QWidget):
     def _build(self):
         root = W.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(8)
+        root.setSpacing(6)
 
         top = W.QHBoxLayout()
-        title_box = W.QVBoxLayout()
         title = W.QLabel("编码器校准")
         title.setObjectName("ecTitle")
-        title_box.addWidget(title)
-        hint = W.QLabel("A / U2 + B / U1 同时校准 · C 仅监测 · J-Link / RTT 工装")
-        hint.setObjectName("ecHint")
-        title_box.addWidget(hint)
-        top.addLayout(title_box)
+        title.setToolTip("A / U2 + B / U1 同时校准 · C 仅监测 · J-Link / RTT 工装")
+        top.addWidget(title)
         top.addStretch()
         self.logs_btn = W.QPushButton("打开记录")
         self.logs_btn.clicked.connect(self.open_records)
@@ -348,10 +344,6 @@ class EncoderCalibrationPage(W.QWidget):
                 sep.setStyleSheet("color:#2b313a")
                 sl.addWidget(sep)
         root.addWidget(self.settings)
-
-        self.live_label = W.QLabel("实时角度：—    电机温度：—    驱动板温度：—")
-        self.live_label.setStyleSheet(f"color:{MUTED};font-size:9pt")
-        root.addWidget(self.live_label)
 
         self.chart_panel = W.QFrame()
         self.chart_panel.setObjectName("panel")
@@ -450,6 +442,10 @@ class EncoderCalibrationPage(W.QWidget):
                      for a, g in self.profile_fields)
 
     def lock_profile(self, lock):
+        # Gain settings are already mirrored in the status note. Collapse the
+        # card while a calibration is active to leave the charts/live strip
+        # more vertical space; restore it as soon as the run ends.
+        self.settings.setVisible(not lock)
         for pair in self.profile_fields:
             for f in pair:
                 f.setEnabled(not lock)
@@ -569,7 +565,6 @@ class EncoderCalibrationPage(W.QWidget):
         self.mtp_result = ""
         self._reset_plots()
         self.live_wave.reset()
-        self.live_label.setText("实时角度：—    电机温度：—    驱动板温度：—")
         self._set_banner("准备连接 J-Link    ·    请保持供电和连接")
         self.note.setText("正在核对目标，请勿断开供电或 J-Link。")
         self.channels(["待检测"] * 3)
@@ -720,23 +715,6 @@ class EncoderCalibrationPage(W.QWidget):
         ts, motor, driver, part = payload
         try:
             self.live_wave.update_data(ts, motor, driver, part)
-        except Exception:
-            pass
-        try:
-            m = np.frombuffer(part, dtype="<u2").reshape(-1, 10)
-            if len(m):
-                last = m[-1]
-                angles = []
-                for i in range(3):
-                    if last[8] & (1 << i):
-                        angles.append(f"{'ABC'[i]} {last[5 + i] * 360 / 65536:.1f}°")
-                    else:
-                        angles.append(f"{'ABC'[i]} —")
-                mt, dt = ntc(motor, 3950), ntc(driver, 3900)
-                self.live_label.setText(
-                    "实时角度：" + "   ".join(angles) +
-                    f"    电机温度：{'—' if mt is None else f'{mt:.1f}℃'}"
-                    f"    驱动板温度：{'—' if dt is None else f'{dt:.1f}℃'}")
         except Exception:
             pass
         for plot in self.plots.values():
