@@ -48,9 +48,13 @@ typedef struct {
 #if C3_ENCODER_LAYOUT == 2
 static inline bool axis_resolve_pair(axis_encoder_fb_t *fb)
 {
-    // Mechanical model pending. Never substitute an uncalibrated ring angle.
+#ifdef GD_CONSOLE
+    extern bool gd_rotor_step(axis_encoder_fb_t *);
+    return gd_rotor_step(fb);
+#else
     (void)fb;
     return false;
+#endif
 }
 #endif
 

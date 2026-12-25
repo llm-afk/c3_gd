@@ -19,6 +19,14 @@ typedef struct {
     float current_limit_a; // dq 轴目标电流矢量幅值上限，按相电流峰值计 (A)
     float modulation;      // SVPWM 线性区利用率 (0, 1]
     float pwm_delay_s;     // 从电流采样到输出电压生效的延迟，0 表示不补偿
+#ifdef GD_CONSOLE
+    float ifc; // D/Q 电流低通 (Hz)
+    float vfc; // 母线电压低通 (Hz)
+    float mfc; // 电机温度低通 (Hz)
+    float bfc; // 驱动温度低通 (Hz)
+    float dead_ns;  // Effective dead time for feedforward only, never TIMER0.
+    uint8_t dead_enable; // Voltage compensation on/off.
+#endif
 } axis_current_cfg_t;
 
 /* 同一采样时刻的反馈。三相电流以从逆变桥流向电机为正。 */
@@ -42,6 +50,10 @@ extern axis_dq_t axis_current_measured_a; // 采样坐标系下的实测电流 (
 extern axis_current_fb_t axis_current_fb;
 extern axis_pwm_duty_t axis_current_output;  // 三相上管占空比 [0, 1]
 
+#ifdef GD_CONSOLE
+typedef struct {float hz,alpha;} axis_pole_t;
+float axis_pole(axis_pole_t *state,float hz,float rate);
+#endif
 /* 首次使用或停机重配时调用，预计算系数并清空积分和历史误差。 */
 void axis_current_loop_init(void);
 

@@ -22,7 +22,10 @@ axis_cfg_t axis_cfg = {
 
 axis_current_cfg_t axis_current_cfg = {
 #ifdef C3_GD
-#ifdef GD_SCOPE_200
+#if defined(GD_CONSOLE) && !defined(GD_SCOPE_200)
+    .id_bw_hz = 400.0f,
+    .iq_bw_hz = 400.0f,
+#elif defined(GD_SCOPE_200)
     .id_bw_hz = 200.0f,
     .iq_bw_hz = 200.0f,
 #else
@@ -52,6 +55,14 @@ axis_current_cfg_t axis_current_cfg = {
     .current_limit_a = 100.0f,
     .modulation = 0.9f,
     .pwm_delay_s = 0.0f,
+#ifdef GD_CONSOLE
+    .ifc = 2000.f,
+    .vfc = 100.f,
+    .mfc = 100.f,
+    .bfc = 100.f,
+    .dead_ns = 200.f, // Default compensation time in ns.
+    .dead_enable = 1,
+#endif
 };
 
 axis_encoder_cfg_t axis_encoder_cfg = {
@@ -82,7 +93,11 @@ axis_encoder_calib_cfg_t axis_encoder_calib_cfg = {
     .period_s = AXIS_FAST_DT,
     .pole_pairs = DEFAULT_POLE_PAIRS,
     .kind = 1,
+#ifdef GD_CONSOLE
+    .align_current_a = 10.0f,
+#else
     .align_current_a = 20.0f,
+#endif
     .settle_s = 0.25f,
     .scan_rad_s = 32.0f,
     .ramp_s = 0.8f,

@@ -7,6 +7,7 @@ volatile kth_window_t gd_kth_window;
 #include "gd_plan.h"
 #ifdef GD_CONSOLE
 #include "gd_console_ident.h"
+extern bool gd_axis_permit(void);
 #endif
 #include "gd_gate.h"
 #include "gd_ntc.h"
@@ -123,6 +124,11 @@ static void read_enc(axis_encoder_fb_t *fb)
     encoder_input_read(fb);
     fb->pair.fresh=latest.valid&3;
     fb->pair.secondary_fresh=(latest.valid>>2)&1;
+#ifdef GD_CONSOLE
+    if(latest.channel[KTH_A].config_status!=KTH_OK)fb->pair.fresh&=2;
+    if(latest.channel[KTH_B].config_status!=KTH_OK)fb->pair.fresh&=1;
+    if(latest.channel[KTH_C].config_status!=KTH_OK)fb->pair.secondary_fresh=0;
+#endif
     fb->pair.a_ticks=latest.channel[KTH_A].last_good_cycles;
     fb->pair.b_ticks=latest.channel[KTH_B].last_good_cycles;
 }
@@ -171,7 +177,7 @@ static void pwm_enable(bool enable)
     if (gd_stage!=3) pre=GATE_STAGE;
     else if (trip!=AXIS_FAULT_NONE) pre=GATE_TRIPPED;
 #ifdef GD_CONSOLE
-    else if (!gd_ident_active()) pre=GATE_INACTIVE;
+    else if (!gd_ident_active() && !gd_axis_permit()) pre=GATE_INACTIVE;
     else if (!isfinite(motor())) pre=GATE_MOTOR_NTC;
     else if (!isfinite(driver())) pre=GATE_DRIVER_NTC;
 #elif defined(GD_SWEEP)

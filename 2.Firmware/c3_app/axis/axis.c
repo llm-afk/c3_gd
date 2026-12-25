@@ -5,6 +5,9 @@
 #ifdef GD_CONSOLE
 #include "gd_console_ident.h"
 #include "axis_joint.h"
+extern void gd_rotor_reset(void);
+static volatile bool gd_permit;
+bool gd_axis_permit(void){return gd_permit;}
 #endif
 #include "axis_sampling.h"
 #include "axis_trace.h"
@@ -20,6 +23,7 @@
 static axis_rebuild_t sample_phase;
 #ifdef GD_DYNAMIC_PAIR
 #include "gd_offset.h"
+static bool three_phase_window;
 #endif
 
 #define SLOW_TIMEOUT_TICKS (AXIS_FAST_HZ / 100u)
@@ -60,6 +64,10 @@ static struct {
     fast_state_t state;
     axis_resistance_fb_t observer;
     axis_phase_current_t current;
+#ifdef GD_CONSOLE
+    float iq_sum;
+    unsigned iq_count;
+#endif
     float position_rad, speed_rad_s, vbus_v;
     axis_encoder_fb_t encoder;
     uint16_t angle;
@@ -83,6 +91,7 @@ static void stop(axis_fault_t fault, axis_task_status_t result)
 {
     axis_ops.set_pwm_state(false);
 #ifdef GD_CONSOLE
+    gd_permit=false;
     gd_ident_close();
 #endif
     if (axis_ops.read_pwm_state()) {
@@ -138,9 +147,34 @@ static void init_observer(void)
     });
 }
 
+#ifdef GD_CONSOLE
+_Static_assert(AXIS_FAST_HZ==10000, "recalculate the 100 Hz pole");
+volatile float gd_bus_raw, gd_trip_raw, gd_trip_filtered;
+volatile unsigned gd_trip_tick;
+static float filtered_bus(float v)
+{
+    static bool ready;
+    static float y;
+    gd_bus_raw=v;
+    if(!isfinite(v)){ready=false;return v;}
+    if(!ready || fabsf(v-y)<.0001f)y=v;
+    else {static axis_pole_t bus_pole; y+=axis_pole(&bus_pole,axis_current_cfg.vfc,AXIS_FAST_HZ)*(v-y);}
+    ready=true;
+    return y;
+}
+#endif
 static axis_fault_t bus_fault(float v)
 {
     if (!isfinite(v)) return AXIS_FAULT_ADC_INIT;
+#ifdef GD_CONSOLE
+    if((v<=axis_protection_cfg.vbus_low_v || v>=axis_protection_cfg.vbus_high_v) &&
+       !(fb.fault_latched & (AXIS_FAULT_BIT(AXIS_FAULT_UNDERVOLTAGE) |
+                             AXIS_FAULT_BIT(AXIS_FAULT_OVERVOLTAGE)))){
+        gd_trip_raw=gd_bus_raw;
+        gd_trip_filtered=v;
+        gd_trip_tick=fb.fast_tick;
+    }
+#endif
     if (v <= axis_protection_cfg.vbus_low_v) return AXIS_FAULT_UNDERVOLTAGE;
     if (v >= axis_protection_cfg.vbus_high_v) return AXIS_FAULT_OVERVOLTAGE;
     return AXIS_FAULT_NONE;
@@ -272,7 +306,11 @@ static axis_fault_t check_inputs(const axis_cmd_t *cmd)
     if (fb.state == AXIS_MIT && !axis_mit_valid(&cmd->mit)) return AXIS_FAULT_COMMAND;
 #ifdef GD_CONSOLE
     const bool zero = cmd->zero && cmd->state==AXIS_IDLE && fb.state==AXIS_IDLE && bridge!=ON;
-    if (!zero && cmd->state!=AXIS_OFFLINE_IDENT) return AXIS_FAULT_COMMAND;
+    if(cmd->state==AXIS_ENCODER_CALIB){
+        if(axis_encoder_fb.pair.fresh!=3 || !axis_encoder_fb.sec_valid)return AXIS_FAULT_ENCODER;
+    }else if(cmd->state==AXIS_MIT){
+        if(!axis_encoder_fb.pri_valid)return AXIS_FAULT_ENCODER;
+    }else if (!zero && cmd->state!=AXIS_OFFLINE_IDENT) return AXIS_FAULT_COMMAND;
 #elif defined(GD_SWEEP)
     if (fb.state!=AXIS_SWEEP || !gd_sweep_active()) return AXIS_FAULT_TIMEOUT;
 #else
@@ -291,6 +329,9 @@ static axis_fault_t check_inputs(const axis_cmd_t *cmd)
     float rebuilt_peak=-1.f;
 #endif
     if (bridge == ON) {
+#ifdef GD_DYNAMIC_PAIR
+        const axis_phase_current_t first = axis_current_fb.current;
+#endif
         axis_reconstruct(&axis_current_fb.current, sample_phase);
         const float rebuilt = peak(axis_current_fb.current);
 #ifdef GD_SWEEP
@@ -303,6 +344,7 @@ static axis_fault_t check_inputs(const axis_cmd_t *cmd)
             other.ia-=fb.current_offset.ia;
             other.ib-=fb.current_offset.ib;
             other.ic-=fb.current_offset.ic;
+            const axis_phase_current_t last = other;
             axis_reconstruct(&other,sample_phase);
             const float second=peak(other);
             if (!isfinite(second)) return AXIS_FAULT_CURRENT;
@@ -310,11 +352,18 @@ static axis_fault_t check_inputs(const axis_cmd_t *cmd)
 #ifdef GD_SWEEP
             if (second>rebuilt_peak) rebuilt_peak=second;
 #endif
-            // Only PI feedback is averaged. Trip decisions retain the larger peak.
+            // Keep both reconstructed peaks for protection even when using all phases.
             axis_phase_current_t *i=&axis_current_fb.current;
-            i->ia=.5f*(i->ia+other.ia);
-            i->ib=.5f*(i->ib+other.ib);
-            i->ic=.5f*(i->ic+other.ic);
+            if (three_phase_window) {
+                *i = gd_three_phase_current(first, last);
+                const float centered_peak = peak(*i);
+                if (!isfinite(centered_peak)) return AXIS_FAULT_CURRENT;
+                if (centered_peak > measured) measured = centered_peak;
+            } else {
+                i->ia=.5f*(i->ia+other.ia);
+                i->ib=.5f*(i->ib+other.ib);
+                i->ic=.5f*(i->ic+other.ic);
+            }
         }
 #endif
     }
@@ -385,7 +434,13 @@ static void start(axis_state_t state)
 #endif
         }
     }
+#ifdef GD_CONSOLE
+    // sys_action_ready checked the entire live configuration under the task lock.
+    // Keep startup self-test and fast-loop interlocks, avoid re-scanning the table here.
+    if (!config_ok) {
+#else
     if (!axis_config_valid()) {
+#endif
         stop(AXIS_FAULT_CONFIG, AXIS_TASK_FAILED);
         return;
     }
@@ -464,7 +519,7 @@ static bool apply_result(void)
     switch (fb.task) {
     case AXIS_TASK_ZERO:
 #ifdef GD_CONSOLE
-        return fabsf(axis_encoder_output.speed_rad_s) < 0.05f && axis_joint_zero(&fb.result.zero);
+        return axis_joint_zero(&fb.result.zero);
 #else
         return fabsf(axis_encoder_output.speed_rad_s) < 0.05f && axis_encoder_zero(&fb.result.zero);
 #endif
@@ -477,7 +532,18 @@ static bool apply_result(void)
         axis_encoder_cfg.sin2_counts = r->sin2_counts;
         axis_encoder_cfg.cos2_counts = r->cos2_counts;
         axis_encoder_cfg.table = r->table;
+#ifdef GD_CONSOLE
+        axis_encoder_cfg.pri_reverse=r->pri_reverse;
+        if(axis_encoder_cfg.sec_reverse!=r->table.c_reverse){
+            axis_encoder_cfg.sec_reverse=r->table.c_reverse;
+            axis_encoder_cfg.sec_zero=(uint16_t)-axis_encoder_cfg.sec_zero;
+        }
+        // A new rotor map changes the count reference.
+        axis_joint_reset();
+        axis_encoder_fb.pri_valid=false;
+#else
         axis_encoder_realign(r->pri_reverse);
+#endif
         fb.result.encoder.electrical_zero = axis_encoder_cfg.electrical_zero;
         fb.result.encoder.pri_reverse = axis_encoder_cfg.pri_reverse;
         fb.result.encoder.sec_reverse = axis_encoder_cfg.sec_reverse;
@@ -515,6 +581,10 @@ static void stage_pwm(void)
     sample_phase = REBUILD_A;
 #else
     sample_phase = axis_next_rebuild(staged_duty, axis_current_output);
+#endif
+#ifdef GD_DYNAMIC_PAIR
+    three_phase_window = gd_three_phase_window(staged_duty) &&
+                         gd_three_phase_window(axis_current_output);
 #endif
     staged_duty = axis_current_output;
     axis_ops.set_pwm(&axis_current_output);
@@ -563,7 +633,7 @@ static void dispatch(const input_t *input, bool changed, bool stale)
         return;
     }
 #ifdef GD_CONSOLE
-    if ((cmd->zero && cmd->state!=AXIS_IDLE) || (cmd->state!=AXIS_INIT && cmd->state!=AXIS_IDLE && cmd->state!=AXIS_OFFLINE_IDENT)) {
+    if ((cmd->zero && cmd->state!=AXIS_IDLE) || (cmd->state!=AXIS_INIT && cmd->state!=AXIS_IDLE && cmd->state!=AXIS_OFFLINE_IDENT && cmd->state!=AXIS_ENCODER_CALIB && cmd->state!=AXIS_MIT)) {
 #elif defined(GD_SWEEP)
     if (cmd->zero || (cmd->state!=AXIS_INIT && cmd->state!=AXIS_IDLE && cmd->state!=AXIS_SWEEP)) {
 #else
@@ -616,11 +686,12 @@ static void dispatch(const input_t *input, bool changed, bool stale)
             fb.result.zero = axis_encoder_fb;
             fb.task_error = 0;
             fb.task_status =
-#ifndef GD_CONSOLE
-                             axis_encoder_fb.pri_valid &&
-#endif
-                             axis_encoder_fb.sec_valid &&
+#ifdef GD_CONSOLE
+                             axis_encoder_fb.sec_valid && axis_joint_stationary()
+#else
+                             axis_encoder_fb.pri_valid && axis_encoder_fb.sec_valid &&
                              fabsf(axis_encoder_output.speed_rad_s) < 0.05f
+#endif
                            ? AXIS_TASK_PENDING : AXIS_TASK_FAILED;
             return;
         }
@@ -647,6 +718,9 @@ static void dispatch(const input_t *input, bool changed, bool stale)
     }
     if (bridge == PRELOAD) {
         stage_pwm();
+#ifdef GD_CONSOLE
+        gd_permit=fb.state==AXIS_ENCODER_CALIB || fb.state==AXIS_MIT;
+#endif
         axis_ops.set_pwm_state(true);
         if (!axis_ops.read_pwm_state()) {
             const axis_fault_t cause = axis_ops.read_pwm_trip();
@@ -735,7 +809,11 @@ void axis_fast_control(void)
 
     axis_phase_current_t raw;
     axis_ops.read_current(&raw);
+#ifdef GD_CONSOLE
+    axis_current_fb.vbus_v = filtered_bus(axis_ops.read_vbus());
+#else
     axis_current_fb.vbus_v = axis_ops.read_vbus();
+#endif
 #ifndef GD_VPROBE
     axis_ops.read_enc(&axis_encoder_fb);
 #if C3_ENCODER_LAYOUT == 2
@@ -779,6 +857,26 @@ void axis_fast_control(void)
     }
 }
 
+#ifdef GD_CONSOLE
+// Consume all rotor-frame samples between snapshots. Do not mix bridge states
+// or include identification / forced-angle current in the torque estimate.
+static float iq_sum;
+static unsigned iq_count;
+static bool iq_on;
+static void sample_torque(void){
+    bool on=bridge==ON;
+    if(on!=iq_on || iq_count>=2*AXIS_FAST_HZ/AXIS_SLOW_HZ){
+        iq_count=0; iq_sum=0; iq_on=on;
+    }
+    if(fb.fault_latched || !((on && fb.state==AXIS_MIT) ||
+                           (bridge==BRIDGE_OFF && fb.state==AXIS_IDLE))){
+        iq_count=0; iq_sum=0;
+        return;
+    }
+    iq_sum+=axis_current_measured_a.q;
+    ++iq_count;
+}
+#endif
 static void publish_snapshot(void)
 {
     snapshot.encoder = axis_encoder_fb;
@@ -787,6 +885,10 @@ static void publish_snapshot(void)
     snapshot.vbus_v = axis_current_fb.vbus_v;
     snapshot.current = axis_current_fb.current;
     snapshot.angle = axis_encoder_output.theta_e;
+#ifdef GD_CONSOLE
+    snapshot.iq_sum=iq_sum; snapshot.iq_count=iq_count;
+    iq_sum=0; iq_count=0;
+#endif
     snapshot.pwm_enabled = axis_ops.read_pwm_state();
     // Vq 属于本次 ADC 采样前的区间，不用刚刚写入 PWM 预装寄存器的电压。
     snapshot.observer = (axis_resistance_fb_t){
@@ -805,6 +907,9 @@ static void publish_snapshot(void)
 // PWM 和消隐更新后调用。保留首拍采样相位，只有故障变化可以替换未读快照。
 void axis_fast_feedback(void)
 {
+#ifdef GD_CONSOLE
+    sample_torque();
+#endif
     const unsigned slot = atomic_load_explicit(&snapshot.owner, memory_order_acquire);
     if (slot == READING) return;
     const fast_state_t *held = &snapshot.state;
@@ -842,6 +947,28 @@ static void collect_snapshot(void)
     axis_fb.iq_cmd_a = snapshot.observer.iq_ref_a;
 }
 
+#ifdef GD_CONSOLE
+// Configurable digital poles at 1 kHz. Invalid samples never enter temperature math.
+// Filter the open/short indication separately, fail closed on invalid startup.
+_Static_assert(AXIS_SLOW_HZ==1000u, "Recompute NTC pole");
+typedef struct { float temp,bad; bool ready; axis_pole_t pole; } ntc_filter_t;
+static float ntc_report(float sample,ntc_filter_t *f,float hz)
+{
+    const float alpha=axis_pole(&f->pole,hz,AXIS_SLOW_HZ);
+    bool valid=isfinite(sample);
+    if(!f->ready){
+        if(!valid)return NAN;
+        f->temp=sample;
+        f->bad=0;
+        f->ready=true;
+    }
+    f->bad+=alpha*((valid?0.f:1.f)-f->bad);
+    if(f->bad>=.5f){ f->ready=false; return NAN; }
+    if(valid)f->temp+=alpha*(sample-f->temp);
+    return f->temp;
+}
+#endif
+
 bool axis_collect(void)
 {
     const bool available = atomic_exchange_explicit(&snapshot.owner, READING, memory_order_acq_rel) == READY;
@@ -853,7 +980,14 @@ bool axis_collect(void)
     }
     // No fresh sample breaks the plateau, but the 5 s age clock must keep advancing.
     axis_resistance_fb = available && !reset ? snapshot.observer : (axis_resistance_fb_t){0};
+#ifdef GD_CONSOLE
+    static ntc_filter_t motor_ntc,driver_ntc;
+    const float motor_c=ntc_report(axis_ops.read_motor_temp(),&motor_ntc,axis_current_cfg.mfc);
+    const float driver_c=ntc_report(axis_ops.read_driver_temp(),&driver_ntc,axis_current_cfg.bfc);
+#else
     const float motor_c = axis_ops.read_motor_temp();
+    const float driver_c = axis_ops.read_driver_temp();
+#endif
     if (observer_ready) {
         axis_resistance_loop();
         axis_winding_update(&axis_fb.winding, &axis_resistance_output, &axis_resistance_cfg,
@@ -873,7 +1007,7 @@ bool axis_collect(void)
 #endif
 
     axis_protection_fb = (axis_protection_fb_t){
-        .motor_c = motor_c, .driver_c = axis_ops.read_driver_temp(),
+        .motor_c = motor_c, .driver_c = driver_c,
         .winding_c = axis_fb.winding.winding_c,
         .winding_valid = axis_fb.winding.valid,
     };
@@ -893,7 +1027,11 @@ bool axis_collect(void)
     if (!available) return false;
     // 扫角和静止辨识使用独立控制角。上报始终使用采样同步的编码器电角度。
     axis_fb.iq_measured_a = axis_abc_to_dq(snapshot.current, axis_sincos(snapshot.angle)).q;
-    axis_fb.output_torque_nm = axis_torque_from_iq(axis_fb.iq_measured_a);
+    float torque_iq=axis_fb.iq_measured_a;
+#ifdef GD_CONSOLE
+    if(snapshot.iq_count)torque_iq=snapshot.iq_sum/snapshot.iq_count;
+#endif
+    axis_fb.output_torque_nm = axis_torque_from_iq(torque_iq);
     return true;
 }
 

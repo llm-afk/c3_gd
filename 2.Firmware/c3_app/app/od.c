@@ -38,6 +38,22 @@ uint8_t OD_read(uint16_t idx, uint8_t *data)
         memcpy(data, &value, 4);
         return CS_R_ACK_4;
     }
+#ifdef GD_CONSOLE
+    if(idx>=0x2630 && idx<=0x2639){
+        extern volatile float gd_bus_raw,gd_trip_raw,gd_trip_filtered;
+        extern volatile unsigned gd_trip_tick,gd_ab_stats[8];
+        extern volatile uint32_t gd_dog_feeds,gd_reset_flags;
+        if(idx<=0x2632){
+            float v=idx==0x2630?gd_bus_raw:idx==0x2631?gd_trip_raw:gd_trip_filtered;
+            memcpy(data,&v,4);
+        }else{
+            uint32_t word=idx==0x2633?gd_trip_tick:idx==0x2634?gd_dog_feeds:
+                          idx==0x2635?gd_reset_flags:gd_ab_stats[idx-0x2636];
+            memcpy(data,&word,4);
+        }
+        return CS_R_ACK_4;
+    }
+#endif
     if (idx==0x2614) { uint32_t word=gd_gate_failure; memcpy(data,&word,4); return CS_R_ACK_4; }
     if (idx >= 0x2600 && idx <= 0x2613) {
         _Static_assert(sizeof gd_diag / sizeof gd_diag[0] == 19, "GD diagnostic range");

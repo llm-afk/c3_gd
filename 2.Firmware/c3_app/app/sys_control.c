@@ -1,4 +1,7 @@
 #include "sys_update.h"
+#ifdef GD_CONSOLE
+#include "gd_board.h"
+#endif
 #ifdef GD_SWEEP
 #include "gd_sweep.h"
 #endif
@@ -251,9 +254,15 @@ bool sys_action_ready(sys_action_t action)
     if (request->action!=SYS_CLEAR && (request->action!=SYS_SWEEP || !gd_sweep_queued() ||
         sys_update_state()!=UPDATE_IDLE)) return false;
 #elif defined(GD_CONSOLE)
-    // Rotor fusion and scan are pending. C zero is an independent idle action.
+    // Full validation (including all 128 knots) before publishing the command.
+    // The single supervisor excludes parameter writes until idle is acknowledged.
+    if(action!=SYS_CLEAR && !axis_config_valid())return false;
+    // Calibration needs fresh physical sensors, MIT also needs a sealed rotor model.
     if (action==SYS_ZERO) {
         if (!axis_fb.encoder.sec_valid || sys_update_state()!=UPDATE_IDLE) return false;
+    } else if(action==SYS_CALIBRATE || action==SYS_ENABLE){
+        if (sys_update_state()!=UPDATE_IDLE || axis_fb.encoder.pair.fresh!=3 ||
+            (action==SYS_CALIBRATE && !axis_fb.encoder.sec_valid) || (action==SYS_ENABLE && (!sys_fb.calibrated || !axis_fb.encoder.pri_valid)))return false;
     } else if (action!=SYS_CLEAR && action!=SYS_IDENTIFY) return false;
     if (action==SYS_IDENTIFY && (sys_update_state()!=UPDATE_IDLE ||
         axis_fb.vbus_v<20 || axis_fb.vbus_v>40)) return false;
@@ -431,6 +440,13 @@ static void finish_task(uint8_t result)
 // 返回值只授权本拍快环提交。完成回执和授权不是同一个事件。
 static bool reconcile_feedback(bool fresh)
 {
+#ifdef GD_CONSOLE
+    // A stopped ADC never publishes another fast-loop acknowledgement.
+    if ((gd_stage==5 || gd_stage==7) && running.entry) {
+        finish_task(OP_FAILED);
+        return false;
+    }
+#endif
     if (!fresh) return false;
     const bool acknowledged = axis_fb.sequence == axis_cmd.sequence;
     if (running.entry) {

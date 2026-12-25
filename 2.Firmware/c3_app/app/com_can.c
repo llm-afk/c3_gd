@@ -2,6 +2,7 @@
 #include "com_can.h"
 #ifdef GD_CONSOLE
 #include "gd_console_ident.h"
+#include "gd_board.h"
 #endif
 #include "axis_trace.h"
 #include "axis_resistance.h"
@@ -127,6 +128,7 @@ static bool trace_page(uint8_t *d)
     if (cal && !(stage & 0x30)) count = 0; // wait for direction
     if (count > (cal ? CAL_SAMPLES : IDENT_SAMPLES) || start > count) return false;
 #ifdef GD_CONSOLE
+    if (cal && sys_fb.op[OP_CALIB]==OP_RUNNING) gd_cal_ping();
     if (!cal && sys_fb.op[OP_IDENT]==OP_RUNNING) gd_ident_ping();
 #endif
     unsigned size = count - start;
@@ -137,6 +139,14 @@ static bool trace_page(uint8_t *d)
     d[4] = sys_fb.op[cal ? OP_CALIB : OP_IDENT];
     d[5] = stage & 15;
     d[6] = meta >> 24;
+#ifdef GD_CONSOLE
+    if(cal && d[4]==OP_FAILED && !d[6]){
+        unsigned faults=sys_error_bits(sys_errors());
+        if(faults&AXIS_FAULT_BIT(AXIS_FAULT_OVERVOLTAGE))d[6]=8;
+        else if(faults&AXIS_FAULT_BIT(AXIS_FAULT_UNDERVOLTAGE))d[6]=9;
+    }
+    if(cal && (gd_stage==5 || gd_stage==7) && d[4]==OP_FAILED)d[6]=7;
+#endif
     d[7] = size;
     memcpy(d+8, &epoch, 4);
     d[12] = count;

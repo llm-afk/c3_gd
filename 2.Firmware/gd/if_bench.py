@@ -5,7 +5,7 @@ from sweep_csv import HEADER, decode, FAST_HZ
 
 class Link:
     def __init__(self, serial, node):
-        sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'3.Software'/'电机测试软件'))
+        sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'3.Software'/'电机测试'))
         from app.can_driver.transport import Canable
         from app.can_driver.frame import CanFrame
         self.bus, self.frame, self.node = Canable(serial), CanFrame, node

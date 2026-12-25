@@ -258,8 +258,8 @@ $(error CONSOLE cannot be combined with diagnostic builds)
 endif
 TARGET := gd_console
 BUILD := build/$(TARGET)
-CPPFLAGS += -DGD_CONSOLE -DGD_SHORT_BC -DGD_A2_RUN
-CPPFLAGS += -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=8 -DGD_KTH_B_AXIS=8 -DGD_KTH_C_AXIS=8
+CPPFLAGS += -DGD_CONSOLE -DGD_FD6288_ONLY -DGD_SHORT_BC -DGD_A2_RUN
+CPPFLAGS += -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=6 -DGD_KTH_B_AXIS=6 -DGD_KTH_C_AXIS=8
 NAMES += gd_console_ident axis_joint
 endif
 OBJECTS := $(addprefix $(BUILD)/,$(addsuffix .o,$(NAMES)))

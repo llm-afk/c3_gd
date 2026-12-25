@@ -9,9 +9,9 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from app.communication import sdo
 from app.communication.drive_status import CALIBRATE, NAMES
 
-PHASES = (("升流","对齐","正向扫描","换向静置","反向扫描","拟合与回零"),
+PHASES = (("升流","定角对齐","正转采集","减速与换向","反转采集与双向验证","减速与降流"),
           ("对齐","相电阻","d 轴电感","q 轴电感","加速","滑行测磁链","制动"))
-ERRORS = (("", "参数异常","编码器反馈无效","行程异常","回零偏差过大","拟合失败"),
+ERRORS = (("", "参数异常","编码器反馈无效","行程异常","回零偏差过大","拟合失败","校准通信超时","快环采样停机","母线过压","母线欠压"),
           ("","参数异常","反馈无效","转动异常","相电阻异常","Ld 异常","Lq 异常",
            "转速不足","磁链异常","制动异常"))
 COLORS = ("#75dbcf","#ffa477","#91b4ff")
@@ -37,7 +37,7 @@ class Plot(W.QWidget):
             return self.times[i]
         if not self.count:
             return (i+1)*self.sample_ms
-        return (i+(.5 if self.count==256 else .125))*360/self.count
+        return i*360/self.count
 
     def paintEvent(self,event):
         p = QPainter(self)
@@ -125,8 +125,8 @@ class TaskWindow(W.QDialog):
         if self.kind==1:
             self.dq_plot = Plot("实测电流  ·  A",("Id","Iq"),0," s")
             layout.addWidget(self.dq_plot,1)
-            self.plot = Plot("扫描误差  ·  机械角 °",("正扫","反扫"),256,"°")
-            self.table = Plot("补偿表  ·  机械角 °",("拟合",),64,"°")
+            self.plot = Plot("扫描误差  ·  机械角 °",("建表前","验证"),256,"°")
+            self.table = Plot("补偿表  ·  机械角 °",("拟合",),128,"°")
             layout.addWidget(self.plot,1)
             layout.addWidget(self.table,1)
             self.extra = W.QLabel()
@@ -209,7 +209,7 @@ class TaskWindow(W.QDialog):
     def csv_rows(self):
         if self.kind == 1:
             yield ("曲线", "采样序号", "行程角度(°)", "机械角误差或补偿(°)")
-            for chart, names in ((self.plot, ("正扫","反扫")), (self.table, ("补偿",))):
+            for chart, names in ((self.plot, ("建表前","验证")), (self.table, ("补偿",))):
                 for name, series in zip(names, chart.series):
                     for i, value in enumerate(series):
                         yield (name, i+1, chart.x_value(i), value)
@@ -292,7 +292,7 @@ class TaskWindow(W.QDialog):
                 else:
                     self.table.series[0].append(v*360/(65536*64))
             a,b,c = self.summary()["samples"]
-            self.count.setText(f"正扫  {a}/256     反扫  {b}/256     补偿  {c}/64")
+            self.count.setText(f"建表前  {a}/256     验证  {b}/256     补偿  {c}/128")
             if pts:
                 self.table.update()
         else:

@@ -11,7 +11,7 @@ server=MCPServer("c3-motor-ui", instructions="按 pid 读取上位机会话。�
 
 @server.tool()
 def list_sessions() -> dict[str, Any]:
-    """列出当前电脑上电机测试软件的进程号。独立拖出的面板仍属于同一会话。"""
+    """列出当前电脑上电机测试的进程号。独立拖出的面板仍属于同一会话。"""
     prefix="C3MotorUI-"
     names=os.listdir(r"\\.\pipe")
     return {"pids":sorted({int(n[len(prefix):]) for n in names

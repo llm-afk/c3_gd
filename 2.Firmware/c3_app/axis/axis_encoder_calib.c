@@ -1,3 +1,6 @@
+#ifdef GD_CONSOLE
+#include "gd_ab_calib.inc"
+#else
 #include "axis_encoder_calib.h"
 #include "axis_misc.h"
 #include "axis_counts.h"
@@ -342,3 +345,5 @@ void axis_encoder_calib_loop(void)
     scan.count = scan.tick = 0;
     publish_scan(axis_encoder_calib_output.error);
 }
+
+#endif

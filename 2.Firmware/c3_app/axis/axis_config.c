@@ -36,6 +36,14 @@ bool axis_config_check(const axis_config_view_t *view)
 #endif
         positive(c->resistance_ohm) && positive(c->ld_h) && positive(c->lq_h) &&
         positive(c->flux_wb) && positive(c->id_bw_hz) && positive(c->iq_bw_hz) &&
+#ifdef GD_CONSOLE
+        c->ifc>=500 && c->ifc<=4000 &&
+        c->vfc>=100 && c->vfc<=1000 &&
+        c->mfc>=50 && c->mfc<=400 &&
+        c->bfc>=50 && c->bfc<=400 &&
+        c->dead_ns >= 0 && c->dead_ns <= 500 &&
+        c->dead_enable <= 1 &&
+#endif
         c->pwm_delay_s >= 0 && c->pwm_delay_s <= 2 * c->period_s &&
         c->modulation > 0 && c->modulation <= 1 &&
         c->current_limit_a > 0 && c->current_limit_a <= 100 &&

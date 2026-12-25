@@ -6,7 +6,13 @@
 #include <stdbool.h>
 
 // TIMER0 = 120 MHz. All timing values below are timer clocks.
-enum { GD_TOP=120000000u/(2u*AXIS_FAST_HZ), GD_DEAD=60, GD_ADVANCE=48, GD_GUARD=180, GD_COMMIT=400 };
+#if defined(GD_CONSOLE) && defined(GD_FD6288_ONLY)
+// GD V100 with FD6288Q. No additional TIMER0 dead time. Keep ADC guards.
+enum { GD_DEAD=0 };
+#else
+enum { GD_DEAD=60 };
+#endif
+enum { GD_TOP=120000000u/(2u*AXIS_FAST_HZ), GD_ADVANCE=48, GD_GUARD=180, GD_COMMIT=400 };
 #define GD_CODES_PER_A (4096.0f * 0.002f * 7.5f / 3.3f)
 
 typedef struct {

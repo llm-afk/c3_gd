@@ -15,6 +15,26 @@ static bool valid_float(const uint8_t *data)
     return isfinite(value);
 }
 
+#ifdef GD_CONSOLE
+// Independent bounds must reject invalid values even on the deferred write path.
+static bool dead_range(const uint8_t *data,float maximum)
+{
+    float value;
+    memcpy(&value,data,sizeof value);
+    return value>=0 && value<=maximum;
+}
+static bool ok_ifc(const uint8_t *p){float v; memcpy(&v,p,4);return v>=500 && v<=4000;}
+static bool ok_vfc(const uint8_t *p){float v; memcpy(&v,p,4);return v>=100 && v<=1000;}
+static bool ok_mfc(const uint8_t *p){float v; memcpy(&v,p,4);return v>=50 && v<=400;}
+static bool ok_bfc(const uint8_t *p){float v; memcpy(&v,p,4);return v>=50 && v<=400;}
+static bool valid_poles(const uint8_t *data){
+    uint16_t p;
+    memcpy(&p,data,sizeof p);
+    return gd_scan_poles_valid(p);
+}
+static bool valid_dead_ns(const uint8_t *data){ return dead_range(data,500.f); }
+#endif
+
 static bool old_node(const uint8_t *data)
 {
     uint16_t id;
@@ -36,7 +56,11 @@ const sys_field_t legacy_fields[] = {
     {"axis_encoder_cfg", &axis_encoder_cfg, offsetof(axis_encoder_cfg_t, table) + offsetof(axis_encoder_table_t, pair_q6), PARAM_ENCODER, SYS_FIELD_NONE, old_encoder},
     {"et", &axis_encoder_cfg.table, offsetof(axis_encoder_table_t, pair_q6), PARAM_ENCODER, SYS_FIELD_NONE, NULL},
     {"axis_cfg", &axis_cfg, offsetof(axis_cfg_t, mit_limit_nm), PARAM_AXIS, SYS_FIELD_NONE, NULL},
+#ifdef GD_CONSOLE
+    {"axis_current_cfg", &axis_current_cfg, offsetof(axis_current_cfg_t, ifc), PARAM_CURRENT, SYS_FIELD_NONE, NULL},
+#else
     {"axis_current_cfg", &axis_current_cfg, sizeof axis_current_cfg, PARAM_CURRENT, SYS_FIELD_NONE, NULL},
+#endif
     {"axis_encoder_calib_cfg", &axis_encoder_calib_cfg, offsetof(axis_encoder_calib_cfg_t, ramp_s), PARAM_ENCODER_CALIB, SYS_FIELD_NONE, NULL},
     {"axis_encoder_calib_cfg", &axis_encoder_calib_cfg, offsetof(axis_encoder_calib_cfg_t, pair_turns), PARAM_ENCODER_CALIB, SYS_FIELD_NONE, NULL},
     {"axis_offline_ident_cfg", &axis_offline_ident_cfg, sizeof axis_offline_ident_cfg, PARAM_OFFLINE_IDENT, SYS_FIELD_NONE, NULL},
@@ -53,11 +77,24 @@ const sys_field_t sys_fields[] = {
     {"dbw",   &axis_current_cfg.id_bw_hz,                 4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
     {"qbw",   &axis_current_cfg.iq_bw_hz,                 4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
     {"delay", &axis_current_cfg.pwm_delay_s,              4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
+#ifdef GD_CONSOLE
+    {"ifc", &axis_current_cfg.ifc, 4, PARAM_CURRENT, SYS_FIELD_MODEL, ok_ifc},
+    {"vfc", &axis_current_cfg.vfc, 4, PARAM_CURRENT, SYS_FIELD_MODEL, ok_vfc},
+    {"mfc", &axis_current_cfg.mfc, 4, PARAM_CURRENT, SYS_FIELD_MODEL, ok_mfc},
+    {"bfc", &axis_current_cfg.bfc, 4, PARAM_CURRENT, SYS_FIELD_MODEL, ok_bfc},
+    {"dtcomp", &axis_current_cfg.dead_ns, 4, PARAM_CURRENT, SYS_FIELD_MODEL, valid_dead_ns},
+    {"dten", &axis_current_cfg.dead_enable, 1, PARAM_CURRENT, SYS_FIELD_MODEL, valid_bool},
+#endif
     {"tmax",  &axis_cfg.mit_limit_nm,                    4, PARAM_AXIS,           SYS_FIELD_NONE,      valid_float},
     {"mrev",  &axis_cfg.mit_reverse,                     1, PARAM_AXIS,           SYS_FIELD_NONE,      valid_bool},
     {"hoc",   &axis_cfg.hw_overcurrent_a,                 4, PARAM_AXIS,           SYS_FIELD_NONE,      valid_float},
     {"ckind", &axis_encoder_calib_cfg.kind,               1, PARAM_ENCODER_CALIB,  SYS_FIELD_NONE,      valid_calibration},
-    {"cali",  &axis_encoder_calib_cfg.align_current_a,    4, PARAM_ENCODER_CALIB,  SYS_FIELD_NONE,      valid_float},
+#ifdef GD_CONSOLE
+    {"abI1",
+#else
+    {"cali",
+#endif
+  &axis_encoder_calib_cfg.align_current_a,    4, PARAM_ENCODER_CALIB,  SYS_FIELD_NONE,      valid_float},
     {"ramp",  &axis_encoder_calib_cfg.ramp_s,             4, PARAM_ENCODER_CALIB,  SYS_FIELD_NONE,      valid_float},
     {"wait",  &axis_encoder_calib_cfg.settle_s,           4, PARAM_ENCODER_CALIB,  SYS_FIELD_NONE,      valid_float},
     {"pair",  &axis_encoder_calib_cfg.pair_turns,         2, PARAM_ENCODER_CALIB,  SYS_FIELD_NONE,      NULL},
@@ -65,7 +102,11 @@ const sys_field_t sys_fields[] = {
     {"scan",  &axis_encoder_calib_cfg.scan_rad_s,         4, PARAM_ENCODER_CALIB,  SYS_FIELD_NONE,      valid_float},
     {"idi",   &axis_offline_ident_cfg.current_limit_a,    4, PARAM_OFFLINE_IDENT,  SYS_FIELD_NONE,      valid_float},
     {"idhz",  &axis_offline_ident_cfg.excitation_hz,      4, PARAM_OFFLINE_IDENT,  SYS_FIELD_NONE,      valid_float},
+#ifdef GD_CONSOLE
+    {"pp", &axis_encoder_cfg.pole_pairs, 2, PARAM_ENCODER, SYS_FIELD_POLES, valid_poles},
+#else
     {"pp",    &axis_encoder_cfg.pole_pairs,               2, PARAM_ENCODER,        SYS_FIELD_POLES,     NULL},
+#endif
     {"gear",  &axis_encoder_cfg.gear_ratio,               4, PARAM_ENCODER,        SYS_FIELD_GEOMETRY,  valid_float},
     {"pll",   &axis_encoder_cfg.pll_bw_hz,                4, PARAM_ENCODER,        SYS_FIELD_PLL,       valid_float},
 #ifdef GD_CONSOLE
@@ -97,7 +138,12 @@ const sys_field_t sys_fields[] = {
     {"ld",    &axis_current_cfg.ld_h,                     4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
     {"lq",    &axis_current_cfg.lq_h,                     4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
     {"flux",  &axis_current_cfg.flux_wb,                  4, PARAM_CURRENT,        SYS_FIELD_MODEL,     valid_float},
-    {JOINT_KEY("et"), &axis_encoder_cfg.table, sizeof(axis_encoder_cfg.table), PARAM_ENCODER, SYS_FIELD_GEOMETRY, NULL},
+#ifdef GD_CONSOLE
+    {"jetAB",
+#else
+    {JOINT_KEY("et"),
+#endif
+    &axis_encoder_cfg.table, sizeof(axis_encoder_cfg.table), PARAM_ENCODER, SYS_FIELD_GEOMETRY, NULL},
     {"tt",    &axis_torque_cfg,        sizeof(axis_torque_cfg),        PARAM_TORQUE,  SYS_FIELD_NONE,     NULL},
 };
 _Static_assert(sizeof(axis_torque_cfg_t) <= sizeof(axis_encoder_cfg_t), "increase FlashDB scratch size");

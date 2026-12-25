@@ -29,6 +29,17 @@ int main(void)
     assert(offset_window_ok(.64f,.41f) && offset_window_ok(1.f,.60f));
     assert(!offset_window_ok(1.01f,.1f));
 #ifdef GD_DYNAMIC_PAIR
+    for (unsigned tick = 0; tick <= GD_TOP; ++tick) {
+        const float duty = tick / (float)GD_TOP;
+        const bool fits = tick < GD_TOP - GD_PAIR_GUARD;
+        assert(gd_three_phase_window((axis_pwm_duty_t){duty,.5f,.5f}) == fits);
+        assert(gd_three_phase_window((axis_pwm_duty_t){.5f,duty,.5f}) == fits);
+        assert(gd_three_phase_window((axis_pwm_duty_t){.5f,.5f,duty}) == fits);
+    }
+    assert(!gd_three_phase_window((axis_pwm_duty_t){.5f,NAN,.5f}));
+    const axis_phase_current_t centered = gd_three_phase_current(
+        (axis_phase_current_t){4,0,2}, (axis_phase_current_t){2,2,2});
+    assert(centered.ia == 1 && centered.ib == -1 && centered.ic == 0);
     assert(offset_window_ok(.2f,.686f) && offset_window_ok(1.f,2.f));
     assert(!offset_window_ok(.2f,2.001f));
     assert(!offset_peak_ok(2.01f) && offset_peak_ok(2.f));
@@ -92,6 +103,13 @@ int main(void)
     assert(gd_plan(wide,wide,&p) && p.paired);
     ctl=1;
     adc[0]=adc[1]=ADC_CTL0_WDEIE|ADC_CTL0_IWDEN;
+#if defined(GD_CONSOLE) && defined(GD_FD6288_ONLY)
+    assert(GD_DEAD==0);
+#else
+    assert(GD_DEAD==60);
+#endif
+    cchp=(GD_DEAD^1u)|TIMER_CCHP_IOS;
+    assert(gd_gate_arm_checked(GATE_OK)==GATE_CONFIG && !(cchp&TIMER_CCHP_POEN));
     cchp=GD_DEAD|TIMER_CCHP_IOS;
     for (unsigned k=GATE_STAGE;k<=GATE_LOCKED;k++) {
         assert(gd_gate_arm_checked(k)==k && !(cchp&TIMER_CCHP_POEN));

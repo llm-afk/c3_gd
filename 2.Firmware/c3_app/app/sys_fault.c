@@ -9,9 +9,19 @@ sys_fault_status_t sys_fault_status;
 enum { CAN_TIMEOUT_MS = 1000 };
 static volatile uint32_t can_last_rx;
 static volatile bool can_timeout, stop_pending;
+#ifdef GD_CONSOLE
+static volatile bool can_seen;
+#endif
 
 void sys_can_rx_isr(uint32_t now_ms)
 {
+#ifdef GD_CONSOLE
+    if(!can_seen){
+        can_last_rx=now_ms;
+        can_seen=true;
+        return;
+    }
+#endif
     // 超时后首帧可以清位，但不能撤销本次停机。
     if (!can_timeout && now_ms - can_last_rx > CAN_TIMEOUT_MS) stop_pending = true;
     can_last_rx = now_ms;
@@ -20,6 +30,9 @@ void sys_can_rx_isr(uint32_t now_ms)
 
 void sys_can_tick(uint32_t now_ms)
 {
+#ifdef GD_CONSOLE
+    if(!can_seen)return;
+#endif
     if (!can_timeout && now_ms - can_last_rx > CAN_TIMEOUT_MS) {
         can_timeout = true;
         stop_pending = true;
@@ -40,11 +53,12 @@ sys_errors_t sys_fault_read(bool calibrated)
 {
     // 系统位随条件解除，保持现有 PDO/SDO 对两个位图的约定。
 #ifdef GD_CONSOLE
-    calibrated = false; // A stored seal cannot validate unresolved encoder geometry.
+    calibrated = calibrated && axis_encoder_cfg.table.length==AXIS_ENCODER_POINTS;
 #endif
     uint32_t mask = (calibrated ? 0u : UNCALIBRATED) | (can_timeout ? LINK_LOST : 0u);
 #ifdef GD_CONSOLE
     if (gd_stage==4) mask |= AXIS_FAULT_BIT(AXIS_FAULT_ADC_INIT);
+    if (gd_stage==7) mask |= AXIS_FAULT_BIT(AXIS_FAULT_PWM_DMA);
     if (gd_stage==5) mask |= AXIS_FAULT_BIT(axis_ops.read_pwm_trip() ? axis_ops.read_pwm_trip() : AXIS_FAULT_PWM_DEADLINE);
 #endif
     const uint32_t active = axis_fb.fault_active | mask;
@@ -60,7 +74,7 @@ sys_errors_t sys_fault_read(bool calibrated)
 bool sys_fault_allows(sys_errors_t errors, axis_state_t state)
 {
 #ifdef GD_CONSOLE
-    const uint32_t allowed = (state == AXIS_OFFLINE_IDENT || state == AXIS_IDLE) ? UNCALIBRATED : 0u;
+    const uint32_t allowed = (state == AXIS_ENCODER_CALIB || state == AXIS_OFFLINE_IDENT || state == AXIS_IDLE) ? UNCALIBRATED : 0u;
 #elif defined(GD_SWEEP)
     const uint32_t allowed = state == AXIS_SWEEP ? UNCALIBRATED : 0u;
 #else

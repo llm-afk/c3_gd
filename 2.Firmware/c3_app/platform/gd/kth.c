@@ -40,9 +40,18 @@ kth_status_t kth_configure(unsigned ch, uint8_t axis)
     kth_status_t status = kth_read_reg(ch, 7, &high);
     if (status != KTH_OK) return status;
     // N32 settings on both sensors: plane, FW=0x66, RAM_HYS=0.
+#ifdef GD_CONSOLE
+    uint8_t comp=0;
+    if(ch!=KTH_C && kth_read_reg(ch,0x12,&comp)!=KTH_OK)return KTH_VERIFY;
+    const unsigned count = ch==KTH_C?4:7;
+    const uint8_t addr[]={0x19,0x0d,6,7,0x11,0x12,0x16};
+    const uint8_t value[]={axis,ch==KTH_C?0x66:0x88,0,high&128,
+                           ch==KTH_A?0x0c:0x14,(comp&0xf8)|2,8};
+#else
     const unsigned count = 4u;
     const uint8_t addr[] = {0x19, 0x0d, 6, 7};
     const uint8_t value[] = {axis, 0x66, 0, high & 0x80u};
+#endif
     uint32_t rx;
     if (!kth_transfer(ch, 0x20240101u, &rx)) status = KTH_TIMEOUT;
     for (unsigned i = 0; i < count && status == KTH_OK; ++i) {

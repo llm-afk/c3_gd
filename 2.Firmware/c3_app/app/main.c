@@ -19,9 +19,40 @@
 
 _Static_assert(configTICK_RATE_HZ == AXIS_SLOW_HZ, "observer period must match system task");
 
+#ifdef GD_CONSOLE
+#include "gd32c10x_rcu.h"
+volatile uint32_t gd_dog_feeds;
+static void start_watchdog(void){
+    volatile uint32_t *w=(volatile uint32_t *)FWDGT_BASE;
+    RCU_RSTSCK |= RCU_RSTSCK_IRC40KEN | RCU_RSTSCK_RSTFC;
+    for(unsigned n=0;!(RCU_RSTSCK & RCU_RSTSCK_IRC40KSTB);n++)
+        if(n>=1000000u)Platform_RtosFail();
+    w[0]=0x5555; w[1]=3; w[2]=624; // IRC40K / 32, nominal 500 ms
+    for(unsigned n=0;w[3]&3u;n++)
+        if(n>=1000000u)Platform_RtosFail();
+    if((w[1]&7u)!=3 || (w[2]&4095u)!=624)Platform_RtosFail();
+    w[0]=0; w[0]=0xaaaa; w[0]=0xcccc; w[0]=0xaaaa;
+}
+static void service_watchdog(void){
+    static unsigned last, ticks;
+    if(++ticks<10)return;
+    ticks=0;
+    unsigned seq=gd_diag[0],stage=gd_stage;
+    if((stage==3 && seq!=last) ||
+       (stage>=4 && stage<=7 && !axis_ops.read_pwm_state())){
+        *(volatile uint32_t *)FWDGT_BASE=0xaaaa;
+        ++gd_dog_feeds;
+    }
+    last=seq;
+}
+#endif
+
 static void main_task(void *argument)
 {
     (void)argument;
+#ifdef GD_CONSOLE
+    start_watchdog();
+#endif
     TickType_t wake = xTaskGetTickCount();
     for (;;) {
         taskENTER_CRITICAL();
@@ -44,6 +75,7 @@ static void main_task(void *argument)
 #endif
         sys_loop();
 #ifdef GD_CONSOLE
+        service_watchdog();
         published_seq=gd_diag[0];
 #endif
 #ifdef C3_BENCH_RTT

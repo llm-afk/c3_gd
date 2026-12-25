@@ -5,6 +5,13 @@
 #include <stdint.h>
 #include "axis_encoder_table.h"
 #include "axis_encoder.h"
+#ifdef GD_CONSOLE
+// Fixed 600 rpm mechanical scan, 10 kHz control. Reserve >=20 ticks/electrical turn.
+enum { GD_SCAN_RPS = 10, GD_SCAN_MIN_POLES = 3, GD_SCAN_MAX_POLES = 10000/(20*GD_SCAN_RPS) };
+static inline bool gd_scan_poles_valid(uint16_t p){
+    return p>=GD_SCAN_MIN_POLES && p<=GD_SCAN_MAX_POLES;
+}
+#endif
 
 #ifdef __cplusplus
 extern "C" {

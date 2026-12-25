@@ -68,7 +68,7 @@ static uint32_t calibration_crc(void)
 static uint32_t seal;
 static const sys_field_t calibration_key = {
 #ifdef GD_CONSOLE
-    "calJ",
+    "calAB1",
 #else
     "cal1",
 #endif

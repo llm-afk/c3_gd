@@ -30,7 +30,7 @@ class TraceReader:
         cal = kind == 1
         offset = 40 if ver == 2 else 32
         if (ver != self.version or kind != self.kind or start != self.offset or op > 5 or
-                stage > (5 if cal else 6) or epoch & 1 or total > (576 if cal else 5120)
+                stage > (5 if cal else 6) or epoch & 1 or total > (640 if cal else 5120)
                 or start+n > total or n > (64-offset)//(2 if cal else 4) or (not cal and (dt not in (5,40) or
                     total > 25600//dt or self.dt not in (None,dt)))):
             return

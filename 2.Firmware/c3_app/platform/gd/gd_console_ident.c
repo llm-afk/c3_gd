@@ -22,8 +22,6 @@ void gd_ident_ping(void) { atomic_store(&lease,AXIS_FAST_HZ/10); }
 
 void gd_ident_begin(void)
 {
-    for(unsigned j=0;j<84;j++) gd_vbins[j]=(vbin_t){0};
-    for(unsigned j=0;j<4;j++) gd_flux_bins[j]=(flux_bin_t){0};
     gd_flux_complete=0;
     tick=0;
     error=0;
@@ -37,6 +35,10 @@ int gd_ident_next(void)
     if (!live || !atomic_load(&lease)) return -AXIS_IDENT_BAD_FEEDBACK;
     atomic_fetch_sub(&lease,1);
     if (tick==FLUX_TICKS) return 0;
+    // Bound ISR work even when the persisted 128-point table is validated on start.
+    // No DC bin is used before tick 5300, flux bins start after FIXED.
+    if(tick<84)gd_vbins[tick]=(vbin_t){0};
+    else if(tick<88)gd_flux_bins[tick-84]=(flux_bin_t){0};
     record_t r={0};
     if (!flux_step(tick,axis_current_fb.vbus_v,axis_current_fb.current,&r) || !r.request_pwm)
         return -AXIS_IDENT_NO_SPEED;

@@ -15,7 +15,13 @@ enum { IDENT_DECIMATION = AXIS_FAST_HZ / 250u }; // 250 Hz, same 2.56 s trace du
 #else
 enum { IDENT_DECIMATION = 10 };
 #endif
-enum { CAL_SAMPLES = 256*2+64, IDENT_SAMPLES = (AXIS_FAST_HZ / 100u) * 256u / IDENT_DECIMATION };
+#ifdef GD_CONSOLE
+void gd_cal_ping(void);
+enum { CAL_SAMPLES = 640,
+#else
+enum { CAL_SAMPLES = 576,
+#endif
+ IDENT_SAMPLES = (AXIS_FAST_HZ / 100u) * 256u / IDENT_DECIMATION };
 extern axis_trace_t cal_trace, ident_trace;
 extern _Atomic unsigned cal_points[CAL_SAMPLES], ident_points[IDENT_SAMPLES];
 

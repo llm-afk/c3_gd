@@ -95,7 +95,7 @@ if __name__=="__main__":
     loop = Loop()
     window.Link=lambda target, **kwargs: Link(target,loop,node=None)
     win=window.Window()
-    assert win.windowTitle()=="电机测试软件" and not win.windowIcon().isNull()
+    assert win.windowTitle()=="电机测试" and not win.windowIcon().isNull()
     assert win.values() == (0, 0, 0, 0, 0)
     for field, slider, lo, hi in zip(win.fields, win.sliders,
                                      (-100, -100, -100, 0, 0), (100, 100, 100, 100, 10)):

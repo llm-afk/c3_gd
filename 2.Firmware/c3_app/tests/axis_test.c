@@ -61,6 +61,13 @@ static float driver_temperature(void) { return temp + driver_delta; }
 static int startup_test;
 static unsigned sample_index;
 
+#ifdef GD_CONSOLE
+static int simulate_ab;
+static unsigned simulated_poles=10;
+static float simulated_max_w;
+static int64_t test_angle;
+static uint16_t prev_cmd;
+#endif
 static void enc(axis_encoder_fb_t *f)
 {
     if (startup_test) {
@@ -79,8 +86,17 @@ static void enc(axis_encoder_fb_t *f)
     *f = (axis_encoder_fb_t){(uint16_t)(1000 - lroundf(count)),
         (uint16_t)(65000 + lroundf(count * 24.0f / 25)), !bad_encoder, true};
 #ifdef GD_CONSOLE
-    f->pair.secondary_fresh=1;
-    f->pair.a=123; f->pair.b=456; f->pair.fresh=3;
+    f->pri_valid=false;f->pair.secondary_fresh=1;
+    f->pair.a=123; f->pair.b=456; f->pair.fresh=bad_encoder?0:3;
+    if(simulate_ab){
+        uint16_t cmd=axis_encoder_calib_output.theta_e;
+        test_angle+=(int16_t)(cmd-prev_cmd);
+        prev_cmd=cmd;
+        simulated_max_w=fmaxf(simulated_max_w,fabsf(axis_encoder_calib_output.omega_e_rad_s));
+        f->pair.a=65000-test_angle/simulated_poles;
+        f->pair.b=256+test_angle/simulated_poles;
+        f->sec_raw=65000+(int)(test_angle*30.0/(simulated_poles*30.25*23));
+    }
 #endif
 }
 static axis_phase_current_t injected;

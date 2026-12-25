@@ -33,7 +33,7 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(parse_input(sdo.ENTRIES[0x2301], "2.45e-5"), 2.45e-5)
 
     def test_round_trip_through_value_field_text(self):
-        for index, value in ((0x2204, 2.45e-5), (0x2250, 12), (0x2040, 127), (0x2101, 3), (0x2105, 4)):
+        for index, value in ((0x2210, 2000.0), (0x2252, 100.0), (0x2207, 200.0), (0x2208, 1), (0x2204, 2.45e-5), (0x2250, 12), (0x2040, 127), (0x2101, 3), (0x2105, 4)):
             entry = sdo.ENTRIES[index]
             write = sdo.write_request(index, value)
             raw = bytes([write[0] + 32]) + write[1:]
@@ -157,7 +157,7 @@ class ParameterUITests(unittest.TestCase):
     def test_configuration_only(self):
         self.action(0x2040, "read")
         self.assertIn("未连接", self.page.status.text())
-        self.assertEqual(len(self.page.values), 23)
+        self.assertEqual(len(self.page.values), 30)
         for index in (0x2000,0x2002,0x2104,0x2100,0x2255,0x2272,0x2533):
             self.assertNotIn(index, self.page.values)
             self.assertIn(index, sdo.ENTRIES)

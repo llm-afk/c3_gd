@@ -5,7 +5,11 @@
 #include <stdbool.h>
 #include "axis_misc.h"
 
+#ifdef GD_CONSOLE
+enum { AXIS_ENCODER_POINTS = 128 };
+#else
 enum { AXIS_ENCODER_POINTS = 64 };
+#endif
 
 typedef struct {
     uint16_t length;  // 0 沿用二阶公式，64 启用整圈表
@@ -13,6 +17,10 @@ typedef struct {
     int16_t error_q6[AXIS_ENCODER_POINTS]; // 每单位为 1/64 编码器码
     // 方向对齐的主角与副原码的和、差，各自的 sin/cos 系数，随主表一起提交。
     int16_t pair_q6[4];
+#ifdef GD_CONSOLE
+    uint16_t b_offset;
+    uint8_t reverse_b,c_reverse;
+#endif
 } axis_encoder_table_t;
 
 static inline bool axis_encoder_paired(const axis_encoder_table_t *t)
@@ -31,6 +39,9 @@ static inline void axis_encoder_basis(uint16_t pri, uint16_t sec, float x[4])
 static inline bool axis_encoder_table_valid(const axis_encoder_table_t *table, uint16_t poles)
 {
     if (!table->length) return !axis_encoder_paired(table);
+#ifdef GD_CONSOLE
+    if (table->reverse_b>1 || table->c_reverse>1 || axis_encoder_paired(table)) return false;
+#endif
     unsigned margin = 0;
     for (unsigned j = 0; j < 4; j++) {
         const int v = table->pair_q6[j];
@@ -40,6 +51,9 @@ static inline bool axis_encoder_table_valid(const axis_encoder_table_t *table, u
     if (table->length != AXIS_ENCODER_POINTS) return false;
     for (unsigned i = 0; i < AXIS_ENCODER_POINTS; i++) {
         const int v = table->error_q6[i];
+#ifdef GD_CONSOLE
+        if(table->error_q6[(i+1)&127]-v>=512*64)return false;
+#endif
         // 与制表上限一致，最大 20 电角度。
         if (((unsigned)(v < 0 ? -v : v) + margin) * poles > 233016u) return false;
     }
@@ -49,11 +63,12 @@ static inline bool axis_encoder_table_valid(const axis_encoder_table_t *table, u
 static inline uint16_t axis_encoder_table_correct(const axis_encoder_table_t *table, uint16_t raw)
 {
     const uint16_t u = (uint16_t)(raw - table->origin);
-    const unsigned i = u >> 10;
+    enum { step=65536/AXIS_ENCODER_POINTS };
+    const unsigned i = u / step;
     const int a = table->error_q6[i];
-    const int b = table->error_q6[(i + 1u) & 63u];
-    const int q = a * 1024 + (b - a) * (int)(u & 1023u);
-    return (uint16_t)(raw - q / 65536);
+    const int b = table->error_q6[(i + 1u) & (AXIS_ENCODER_POINTS-1u)];
+    const int q = a * step + (b - a) * (int)(u % step);
+    return (uint16_t)(raw - q / (step*64));
 }
 
 #endif

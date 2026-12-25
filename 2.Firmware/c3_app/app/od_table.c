@@ -170,6 +170,14 @@ const OD_entry_t ODList[] = {
 
     {0x2205,       4, ATTR_PARAM | ATTR_RW,   &axis_cfg.mit_limit_nm,                     NULL},
     {0x2206,       1, ATTR_PARAM | ATTR_RW,   &axis_cfg.mit_reverse,                      NULL},
+#ifdef GD_CONSOLE
+    {0x2207, 4, ATTR_PARAM | ATTR_RW, &axis_current_cfg.dead_ns, NULL},
+    {0x2208, 1, ATTR_PARAM | ATTR_RW, &axis_current_cfg.dead_enable, NULL},
+    {0x2210, 4, ATTR_PARAM | ATTR_RW, &axis_current_cfg.ifc, NULL},
+    {0x2211, 4, ATTR_PARAM | ATTR_RW, &axis_current_cfg.vfc, NULL},
+    {0x2212, 4, ATTR_PARAM | ATTR_RW, &axis_current_cfg.mfc, NULL},
+    {0x2213, 4, ATTR_PARAM | ATTR_RW, &axis_current_cfg.bfc, NULL},
+#endif
     {0x2220,       4, ATTR_PARAM | ATTR_RW,   &axis_encoder_calib_cfg.align_current_a,    NULL},
 
     {0x2226,       1, ATTR_PARAM | ATTR_RW,   &axis_encoder_calib_cfg.kind,               NULL},

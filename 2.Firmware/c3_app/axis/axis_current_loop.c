@@ -13,6 +13,24 @@ static axis_dq_t integral_v;
 static axis_dq_t prev_error_a;
 static float voltage_scale;
 static float angle_scale;
+#ifdef GD_CONSOLE
+#include "axis_timing.h"
+#include <math.h>
+_Static_assert(AXIS_FAST_HZ==10000u, "Recompute current pole for new sample rate");
+static axis_dq_t pi_feedback;
+static axis_pole_t current_pole;
+// Exact discrete one-pole -3 dB relation. Update only on a settings change.
+float axis_pole(axis_pole_t *p,float hz,float rate)
+{
+    if(p->hz!=hz){
+        float x=hz*(AXIS_TWO_PI_F*.5f)/rate, t=x*x;
+        float s=x*(1.f+t*(-1.f/6+t*(1.f/120+t*(-1.f/5040+t/362880))));
+        p->alpha=2.f*s/(sqrtf(1.f+s*s)+s);
+        p->hz=hz;
+    }
+    return p->alpha;
+}
+#endif
 
 void axis_current_loop_init(void)
 {
@@ -29,6 +47,10 @@ void axis_current_loop_init(void)
     voltage_scale = cfg->modulation * AXIS_INV_SQRT3_F;
     angle_scale = cfg->pwm_delay_s / AXIS_TWO_PI_F;
 
+#ifdef GD_CONSOLE
+    axis_pole(&current_pole,cfg->ifc,AXIS_FAST_HZ);
+    pi_feedback = (axis_dq_t){0};
+#endif
     integral_v = (axis_dq_t){0};
     axis_current_voltage_v = (axis_dq_t){0};
     axis_current_measured_a = (axis_dq_t){0};
@@ -53,7 +75,15 @@ void axis_current_loop(void)
     axis_sincos_t trig = axis_current_observe();
     const axis_dq_t current = axis_current_measured_a;
     const axis_dq_t target = axis_limit_dq(ref_a, cfg->current_limit_a);
+#ifdef GD_CONSOLE
+    // Configurable digital -3 dB pole. Keep instantaneous samples for protection and feedforward.
+    const float alpha=current_pole.alpha;
+    pi_feedback.d+=alpha*(current.d-pi_feedback.d);
+    pi_feedback.q+=alpha*(current.q-pi_feedback.q);
+    const axis_dq_t error = {target.d - pi_feedback.d, target.q - pi_feedback.q};
+#else
     const axis_dq_t error = {target.d - current.d, target.q - current.q};
+#endif
 
     integral_v.d += ki_half_dt.d * (error.d + prev_error_a.d);
     integral_v.q += ki_half_dt.q * (error.q + prev_error_a.q);
@@ -61,11 +91,25 @@ void axis_current_loop(void)
 
     /* PI 输出叠加交叉耦合与反电动势前馈。 */
     const float omega = fb->omega_e_rad_s;
-    const axis_dq_t request_v = {
+    axis_dq_t request_v = {
         .d = kp.d * error.d + integral_v.d - omega * cfg->lq_h * current.q,
         .q = kp.q * error.q + integral_v.q + omega * (cfg->ld_h * current.d + cfg->flux_wb),
     };
 
+#ifdef GD_CONSOLE
+    // Phase polarity soft transition within +/-0.8 A. Apply before vector
+    // limiting so back-calculation sees the complete voltage request.
+    if(cfg->dead_enable && cfg->dead_ns>0.f){
+        const axis_phase_current_t polarity={
+            axis_clamp(fb->current.ia*1.25f,-1.f,1.f),
+            axis_clamp(fb->current.ib*1.25f,-1.f,1.f),
+            axis_clamp(fb->current.ic*1.25f,-1.f,1.f)};
+        const axis_dq_t bias=axis_abc_to_dq(polarity,trig);
+        const float trim=fb->vbus_v*cfg->dead_ns*(1.e-9f*AXIS_FAST_HZ);
+        request_v.d+=trim*bias.d;
+        request_v.q+=trim*bias.q;
+    }
+#endif
     /* 电压矢量限幅，回算差值抑制积分饱和。 */
     const axis_dq_t applied_v = axis_limit_dq(request_v, fb->vbus_v * voltage_scale);
     axis_current_voltage_v = applied_v;

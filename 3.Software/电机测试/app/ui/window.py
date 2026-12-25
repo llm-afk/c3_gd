@@ -126,7 +126,7 @@ def probe_usb(result):
 class Window(W.QWidget):
     def __init__(self, auto=True):
         super().__init__()
-        self.setWindowTitle("电机测试软件")
+        self.setWindowTitle("电机测试")
         self.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "assets" / "motor.ico")))
         self.resize(1090, 690)
         self.setMinimumSize(500, 340)
@@ -759,7 +759,7 @@ class Window(W.QWidget):
 def main():
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("C3.MotorTest")
     app = W.QApplication(sys.argv)
-    app.setApplicationName("电机测试软件")
+    app.setApplicationName("电机测试")
     import os
     if "--sim" in sys.argv or "C3_TEST_SESSION" in os.environ:
         raise SystemExit("Unsupported launch mode")
