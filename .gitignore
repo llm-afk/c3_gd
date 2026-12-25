@@ -27,3 +27,8 @@ desktop.ini
 
 # 本机快捷方式包含绝对路径
 /3.Software/**/*.lnk
+
+# Linked worktrees for local lab tools
+/3.Software/参数查看/repo/
+/3.Software/编码器校准/repo/
+/4.Doc/03_测试记录/编码器研究/repo/

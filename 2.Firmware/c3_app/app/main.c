@@ -61,9 +61,9 @@ static void main_task(void *argument)
 #ifdef C3_GD
 #ifdef GD_CONSOLE
         // After flash stalls, two kernel ticks can arrive less than one
-        // ADC period apart. Only idle IAP may wait, never fabricate freshness.
+        // ADC period apart. Wait for a real sample during idle parameter or IAP writes.
         static unsigned published_seq;
-        if (sys_update_state()!=UPDATE_IDLE && gd_stage==3 && !axis_ops.read_pwm_state() &&
+        if (sys_params_busy() && gd_stage==3 && !axis_ops.read_pwm_state() &&
             gd_diag[0]==published_seq) {
             unsigned start=DWT->CYCCNT;
             for(unsigned i=0; i<4000 && gd_diag[0]==published_seq &&

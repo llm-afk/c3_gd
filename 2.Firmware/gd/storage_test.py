@@ -8,7 +8,7 @@ app=Path(__file__).resolve().parents[1]/"c3_app"
 sys.path.insert(0,str(app/"tests"))
 from model_sources import CONTROL
 db=app/"third_party/flashdb"
-sources=[s for s in CONTROL if Path(s).name!="axis_encoder_pair.c"]
+sources=[s for s in CONTROL if Path(s).name not in ("axis_encoder_pair.c","axis_joint.c")]
 
 with tempfile.TemporaryDirectory() as work:
     exe=Path(work)/"storage.exe"

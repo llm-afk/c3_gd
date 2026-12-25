@@ -9,7 +9,7 @@
 
 ## 软件架构
 
-日常开发先查 [App 设计说明](../2.Firmware/c3_app/DESIGN.md)、[对象字典与通信](../2.Firmware/c3_app/README.md)和[电机测试软件](../3.Software/电机测试软件/README.md)。
+日常开发先查 [App 设计说明](../2.Firmware/c3_app/DESIGN.md)、[对象字典与通信](../2.Firmware/c3_app/README.md)和[电机测试](../3.Software/电机测试/README.md)。
 
 | 评审记录 | 适用范围 |
 |---|---|
