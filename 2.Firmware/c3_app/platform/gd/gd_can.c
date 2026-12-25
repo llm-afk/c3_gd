@@ -17,7 +17,7 @@ bool gd_can_init(void)
     // C1 timing: APB1=60 MHz, 15 tq per bit, sample at 11/15.
     can_parameter_struct bus = {
         .working_mode = CAN_NORMAL_MODE, .auto_bus_off_recovery = ENABLE,
-        .auto_retrans = DISABLE, .rec_fifo_overwrite = ENABLE, .trans_fifo_order = ENABLE,
+        .auto_retrans = ENABLE, .rec_fifo_overwrite = ENABLE, .trans_fifo_order = ENABLE,
         .resync_jump_width = 3, .time_segment_1 = 9, .time_segment_2 = 3, .prescaler = 4
     };
     can_fd_tdc_struct tdc = { .tdc_mode = CAN_TDCMOD_CALC_AND_OFFSET, .tdc_offset = 4, .tdc_filter = 4 };

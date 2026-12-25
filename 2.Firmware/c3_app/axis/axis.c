@@ -460,6 +460,11 @@ static void control(const axis_cmd_t *cmd)
     const float limit = axis_cfg.mit_limit_nm;
     axis_current_cmd.iq = axis_torque_to_iq(axis_clamp(torque, -limit, limit),
                                             axis_current_cfg.current_limit_a);
+#ifdef GD_CONSOLE
+    axis_current_cmd.iq = axis_voltage_iq_limit(axis_current_cmd.iq,
+                                                axis_current_fb.omega_e_rad_s,
+                                                axis_current_fb.vbus_v);
+#endif
 }
 
 static void calibrate(void)

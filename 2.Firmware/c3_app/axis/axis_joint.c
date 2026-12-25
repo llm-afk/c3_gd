@@ -12,6 +12,20 @@ static struct {
     bool seeded, lost;
 } c;
 
+// Separate critically damped PLL for the output-side C encoder. Its quantisation
+// is coarser than the fused A/B rotor angle, so never use a raw delta as speed.
+static float c_pll_phase, c_pll_velocity;
+static float c_angle_pll(int delta, float bw, float dt, bool reset)
+{
+    if (reset) { c_pll_phase = c_pll_velocity = 0; return 0; }
+    float z = AXIS_TWO_PI_F * bw * dt * 1.553774f;
+    float g = 1.f / (1.f + .5f * z);
+    c_pll_phase += (float)delta - c_pll_velocity;
+    c_pll_velocity += (z * z * g * g) * c_pll_phase;
+    c_pll_phase -= (2.f * z * g * g) * c_pll_phase;
+    return c_pll_velocity;
+}
+
 static uint16_t oriented(uint16_t raw)
 {
     return axis_encoder_cfg.sec_reverse ? (uint16_t)-raw : raw;
@@ -80,6 +94,7 @@ void axis_joint_reset(void)
     c.counts=0;
     c.last=c.stable=c.gap=0;
     c.lost=c.seeded=false;
+    c_pll_phase=c_pll_velocity=0;
     axis_encoder_output=(axis_encoder_output_t){0};
 }
 
@@ -98,11 +113,10 @@ static void observe_c(void)
         z.samples=z.sum=0;z.ready=z.have_previous=false;
         if (!c.seeded) c.stable=0;
         else if (++c.gap>=32) {
-            if(cfg->table.length==128){
-                // Requalify C for a future zero without moving the running origin.
-                c.seeded=false;
-                c.gap=c.stable=0;
-            }else{ c.lost=true; out->speed_rad_s=0; }
+            // Position and speed now come from C, so a long C outage cannot be
+            // "re-anchored" to a single C turn without losing multi-turn position.
+            c.lost=true;
+            out->speed_rad_s=0;
         }
         return;
     }
@@ -113,16 +127,15 @@ static void observe_c(void)
         if (++c.stable<16) return;
         c.counts=(int16_t)(raw-cfg->sec_zero);
         c.seeded=true;
-    } else if(cfg->table.length!=128) {
-        // No rotor table yet. Commissioning telemetry only, MIT stays locked.
+        c_angle_pll(0,0,0,true);
+    } else {
         c.counts+=delta;
         float dt=cfg->period_s*(c.gap+1);
-        float gain=AXIS_TWO_PI_F*cfg->pll_bw_hz*dt;
-        out->speed_rad_s+=(delta*scale/dt-out->speed_rad_s)*(gain/(1.f+gain));
+        out->speed_rad_s=c_angle_pll(delta,cfg->pll_bw_hz,dt,false)*scale/dt;
     }
     c.gap=0;
     zero_sample(raw,scale);
-    if(cfg->table.length!=128) out->position_rad=axis_count_float(c.counts)*scale;
+    out->position_rad=axis_count_float(c.counts)*scale;
     f->sec_valid=true;
 }
 
@@ -134,16 +147,16 @@ void axis_joint_step(void)
     axis_encoder_output_t *out=&axis_encoder_output;
     if(cfg->table.length!=128)return;
 
-    if(!f->pri_valid || rotor.lost || !(cfg->gear_ratio>0) || !cfg->pole_pairs){
+    if(!f->pri_valid || rotor.lost || c.lost || !(cfg->gear_ratio>0) || !cfg->pole_pairs){
         if(rotor.anchored && !rotor.lost && ++rotor.gap>=32) rotor.lost=true;
         f->pri_valid=false;
         out->speed_rad_s=0;
         return;
     }
     if(!rotor.anchored){
-        if(!f->sec_valid){ f->pri_valid=false; return; }
+        if(!c.seeded){ f->pri_valid=false; return; }
         float scale=(AXIS_TWO_PI_F/65536.f)*cfg->sec_teeth/cfg->pri_teeth;
-        anchor_rotor((int16_t)(c.last-cfg->sec_zero)*scale);
+        anchor_rotor(axis_count_float(c.counts)*scale);
     }
     // Count corrected motor turns, including displacement across short gaps.
     int delta=(int16_t)(prev-rotor.last);
@@ -157,9 +170,8 @@ void axis_joint_step(void)
     rotor.counts+=delta;
     rotor.last=prev;
     rotor.gap=0;
-    float inv=1.f/cfg->gear_ratio;
-    out->position_rad=rotor.origin+axis_count_float(rotor.counts)*(AXIS_TWO_PI_F/65536.f)*inv;
-    out->speed_rad_s=out->omega_e_rad_s*inv/cfg->pole_pairs;
+    // Position and output speed are produced by C in observe_c(). The rotor
+    // count here only tracks A/B continuity; theta_e/omega_e_rad_s stay A/B.
 }
 
 bool axis_joint_zero(const axis_encoder_fb_t *ref)

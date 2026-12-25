@@ -8,7 +8,7 @@ import unittest
 from app.can_driver import Frame
 from app.communication import sdo
 from app.communication.drive_status import DISABLE
-from app.communication.link import Link
+from app.communication.link import Link, READ_ATTEMPTS
 from app.communication.protocol import ACK, command_bytes, target_bytes
 
 
@@ -25,7 +25,12 @@ class ScriptedBus:
         return self
 
     def send(self, frame):
-        if frame.can_id == 0x101:
+        if frame.can_id == 0x103:
+            if not getattr(self, "new_seen", False):
+                self.tx.put((frame, perf_counter(), self.last_pdo))
+                self.new_seen = True
+            self.rx.append(Frame(0x193, bytes(20)))
+        elif frame.can_id == 0x101:
             self.mit_writes.value += 1
             self.last_pdo = frame.data
             self.rx.append(Frame(0x191, bytes(20)))
@@ -102,6 +107,57 @@ class ParameterLinkTests(unittest.TestCase):
                 return rows
             sleep(.002)  # The production ring deliberately skips contended reads.
         self.fail("missing PDO feedback")
+
+    def test_renumber_waits_for_readback_and_resumes_zero(self):
+        ack = bytes.fromhex("60 40 20 00 00 00 00 00")
+        self.start([Frame(0x581, ack)], [Frame(0x583, bytes.fromhex("4f 40 20 00 01 00 00 00"))],
+                   [Frame(0x583, bytes.fromhex("4f 40 20 00 03 00 00 00"))])
+        write = sdo.write_request(0x2040, 3)
+        self.link.parameter(write)
+        stamp = self.sent(write)
+        self.assertEqual(self.event("sdo"), (write, ack))
+        self.assertEqual(self.event("restarting"), 3)
+        count = self.bus.mit_writes.value
+        self.link.publish((0, 0, 8, 0, 0))
+        for _ in range(2):
+            frame, when, _ = self.bus.tx.get(timeout=2)
+            self.assertEqual(frame, Frame(0x603, sdo.read_request(0x2040)))
+            self.assertGreater(when-stamp, .5)
+        self.assertEqual(self.event("address_ready"), 3)
+        self.assertEqual(self.bus.mit_writes.value, count)
+        self.link.resume_node(3)
+        self.assertEqual(self.event("renumbered")[0], 3)
+        first = self.bus.tx.get(timeout=2)[0]
+        self.assertEqual(first, Frame(0x103, target_bytes((0,)*5), is_fd=True, brs=True))
+
+    def test_renumber_silent_new_node_stops_probing(self):
+        self.start([Frame(0x581, bytes.fromhex("60 40 20 00 00 00 00 00"))])
+        write = sdo.write_request(0x2040, 3)
+        self.link.parameter(write)
+        self.sent(write)
+        self.event("sdo")
+        self.event("restarting")
+        count = self.bus.mit_writes.value
+        self.assertEqual(self.event("address_failed"), 3)
+        self.link.process.join(1)
+        self.assertFalse(self.link.process.is_alive())
+        self.assertEqual(self.bus.mit_writes.value, count)
+        probes = []
+        while True:
+            try:
+                probes.append(self.bus.tx.get_nowait()[0])
+            except Empty:
+                break
+        self.assertTrue(1 <= len(probes) <= 17)
+        self.assertTrue(all(f == Frame(0x603, sdo.read_request(0x2040)) for f in probes))
+
+    def test_renumber_missing_ack_never_rewrites(self):
+        self.start([])
+        write = sdo.write_request(0x2040, 3)
+        self.link.parameter(write)
+        self.sent(write)
+        self.assertEqual(self.event("sdo"), (write, None))
+        self.assertIsNone(self.event("address_failed"))
 
     def test_idle_stream_is_pdo_only(self):
         self.start()
@@ -261,8 +317,29 @@ class ParameterLinkTests(unittest.TestCase):
         self.sent(first)
         self.assertEqual(self.event("scan"), (first, reply))
         self.sent(second)
+        for _ in range(READ_ATTEMPTS - 1):
+            self.sent(second)
         self.assertEqual(self.event("scan"), (second, None))
         self.assertEqual(self.event("scan_done"), "timeout")
+
+    def test_read_is_retried_after_a_missed_reply(self):
+        request = sdo.read_request(0x2202)
+        reply = bytes([0x43]) + request[1:4] + bytes.fromhex("0000c843")
+        self.start([], [Frame(0x581, reply)])
+        self.link.parameter(request)
+        start = self.sent(request)
+        self.sent(request)  # only the read is re-issued; the 1 ms target stream continues
+        self.assertGreaterEqual(perf_counter() - start, .24)
+        self.assertEqual(self.event("sdo"), (request, reply))
+
+    def test_write_is_not_retried_after_a_missed_reply(self):
+        request = sdo.write_request(0x2202, 400.0)
+        self.start()
+        self.link.parameter(request)
+        start = self.sent(request)
+        self.assertEqual(self.event("sdo"), (request, None))
+        self.assertGreaterEqual(perf_counter() - start, .24)
+        # The cleanup assertion in stop() fails if the write was sent twice.
 
     def check_scan_cancel(self, disable):
         request = sdo.read_request(min(sdo.VISIBLE))

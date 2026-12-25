@@ -55,6 +55,9 @@ extern axis_pwm_duty_t axis_current_output;  // 三相上管占空比 [0, 1]
 typedef struct {float hz,alpha;} axis_pole_t;
 float axis_pole(axis_pole_t *state,float hz,float rate);
 bool gd_phase_overcurrent(float raw_peak_a);
+/* Clamp the q-axis reference so the Id=0 steady-state voltage stays inside the
+ * SVPWM linear circle with regulation headroom. Preserves sign. */
+float axis_voltage_iq_limit(float iq_req, float omega_e_rad_s, float vbus_v);
 #endif
 /* 首次使用或停机重配时调用，预计算系数并清空积分和历史误差。 */
 void axis_current_loop_init(void);

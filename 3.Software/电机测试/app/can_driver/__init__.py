@@ -1,4 +1,4 @@
-"""Private copy of the bench WinUSB SDK, with mandatory one-shot for MIT."""
+"""Private copy of the bench WinUSB SDK. Automatic retransmission is enabled."""
 from .frame import CanFrame as Frame
 from .transport import Canable
 

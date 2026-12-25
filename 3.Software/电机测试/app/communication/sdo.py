@@ -58,7 +58,7 @@ ENTRIES = {e.index: e for e in (
     Entry(0x2203, "Iq 环带宽", "float32", "Hz", True),
     Entry(0x2204, "PWM 延迟", "float32", "s", True),
     Entry(0x2205, "MIT 峰值扭矩", "float32", "N·m", True),
-    Entry(0x2206, "MIT 方向", "uint8", "", True),
+    Entry(0x2206, "正方向（MIT 与反馈）", "uint8", "", True),
     Entry(0x2207, "死区补偿时间", "float32", "ns", True),
     Entry(0x2208, "死区补偿开关", "uint8", "", True),
     Entry(0x2210, "D/Q 电流低通", "float32", "Hz", True),

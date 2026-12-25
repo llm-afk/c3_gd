@@ -1,7 +1,8 @@
 #pragma once
 #include "axis_encoder.h"
 
-// C anchors startup and zero. Calibrated A/B track subsequent displacement.
+// C supplies continuous output position/speed and zero. Calibrated A/B/pole
+// pairs supply the commutation angle and electrical speed for the current loop.
 void axis_joint_reset(void);
 void axis_joint_step(void);
 bool axis_joint_stationary(void);

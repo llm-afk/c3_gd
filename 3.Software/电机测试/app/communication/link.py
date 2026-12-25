@@ -16,6 +16,7 @@ from app.can_driver import CanEventError, Frame, open_can
 
 
 _MOTION = (ENABLE, CALIBRATE, IDENTIFY)
+READ_ATTEMPTS = 5  # reads are idempotent: retry a missing SDO reply, never a write
 
 
 def _control_code(request):
@@ -32,6 +33,45 @@ class _StopDuringSwitch(NamedTuple):
 class _Switch(NamedTuple):
     node: int
     revision: int
+
+
+def _renumber(request, node):
+    return (request and request[:4] == b"\x2f\x40\x20\x00" and request[4] != node)
+
+
+class _Resume(NamedTuple):
+    node: int
+    revision: int
+
+
+def _new_address(bus, node, closing, progress):
+    # Keep WinUSB and the working bit timing. Allow Flash commit, reset and
+    # Boot to complete without flooding an unacknowledged bus with MIT frames.
+    request = sdo.read_request(0x2040)
+    start = perf_counter()
+    probe = start + .55
+    sent = False
+    while not closing.is_set() and perf_counter() - start < 3:
+        now = progress.value = perf_counter()
+        try:
+            if now >= probe:
+                bus.send(Frame(0x600 + node, request))
+                sent = True
+                probe = now + .15
+            f = bus.recv(timeout=0)
+        except CanEventError as exc:
+            if exc.frame.can_id & 0x40:
+                raise
+            sleep(.002)
+            continue
+        if f is None:
+            sleep(.001)
+        elif (sent and f.can_id == 0x580 + node and f.is_fd
+              and not (f.is_error or f.is_remote or f.is_extended)
+              and len(f.data) == 8 and f.data[:4] == b"\x4f\x40\x20\x00"
+              and f.data[4] == node):
+            return True
+    return False
 
 
 class _Scan(Enum):
@@ -79,6 +119,9 @@ class Link:
 
     def switch_node(self, node):
         self.jobs.put(_Switch(node, self.targets.latest[0]))
+
+    def resume_node(self, node):
+        self.jobs.put(_Resume(node, self.targets.latest[0]))
 
     def cancel_switch_and_stop(self, source):
         self.jobs.put(_StopDuringSwitch(source))
@@ -186,7 +229,7 @@ def detect(factory, closing, serial=None, recovery=None, progress=None):
             if not attempt and recovery is not None and factory is open_can:
                 options["recover"] = True
             bus = factory(**options, bitrate=arb, data_bitrate=data, sample_point=sp,
-                          data_sample_point=dsp, one_shot=True)
+                          data_sample_point=dsp, one_shot=False)
         except ValueError:
             continue  # timing not representable by this adapter
         try:
@@ -386,9 +429,9 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
             if data == ACK and _control_code(parameter) in NAMES:
                 check_later()
                 return True
-            if data[:4] == bytes.fromhex("60 40 20 00") and parameter[4] != node:
+            if _renumber(parameter, node) and data == bytes.fromhex("60 40 20 00 00 00 00 00"):
                 # Node writes are committed with PWM off. Stop targeting the old ID.
-                readdress = True
+                readdress = parameter[4]
                 owned = False
             complete_parameter(data)
         elif (frame.can_id == 0x580 + node and pending
@@ -411,7 +454,7 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
             arb, data, sp, dsp = timing
             options = {"serial_number":serial} if serial else {}
             bus = factory(**options, bitrate=arb, data_bitrate=data, sample_point=sp,
-                          data_sample_point=dsp, one_shot=True)
+                          data_sample_point=dsp, one_shot=False)
             match = bus, [node], timing
     except Exception as exc:
         events.put(("usb" if isinstance(exc, OSError) else "status", f"连接失败  {exc}"))
@@ -443,6 +486,7 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
         start = due = flush = last_feedback = perf_counter()
         payload = Frame(0x100 + node, target_bytes(target), is_fd=True, brs=True)
         deadline = 0
+        read_attempts = 0
         while not closing.is_set() and parent.is_alive():
             action, minimum, request = 0, None, None
             while True:
@@ -548,6 +592,8 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
                     query = trace.query(now)
                     if query:
                         bus.send(query)
+            elif _renumber(parameter, node):
+                pass  # No old-address stream while awaiting a rebooting write.
             elif not transfer and (pending or _control_code(parameter)) not in (CALIBRATE, IDENTIFY):
                 bus.send(payload)
                 tx += 1
@@ -565,11 +611,16 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
                 if action or closing.is_set():
                     events.put(("sdo", (request, None)))
                 else:
+                    if _renumber(request, node) and request[4] in nodes:
+                        events.put(("sdo", (request, None)))
+                        events.put(("status", f"ID {request[4]} 已占用，未写入"))
+                        continue
                     if _control_code(request) in _MOTION:
                         owned = True
                     bus.send(Frame(0x600 + node, request))
                     parameter = request
                     deadline = perf_counter() + .25
+                    read_attempts = 0
             if action and action != DISABLE:
                 if not closing.is_set() and not pending and not parameter:
                     command(action)
@@ -579,9 +630,37 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
                 if not receive():
                     break
             if readdress:
-                # Deliver ACK to Qt and let the firmware leave its old address.
-                sleep(.25)
-                break
+                events.put(("restarting", readdress))
+                if not _new_address(bus, readdress, closing, progress):
+                    if not closing.is_set():
+                        events.put(("address_failed", readdress))
+                    break
+                # Fence off jobs and targets submitted before Qt saw the reset.
+                events.put(("address_ready", readdress))
+                resume_until = perf_counter() + 3
+                while not closing.is_set() and perf_counter() < resume_until:
+                    progress.value = perf_counter()
+                    try:
+                        resume = jobs.get(timeout=.05)
+                    except Empty:
+                        continue
+                    if isinstance(resume, _Resume) and resume.node == readdress:
+                        break
+                else:
+                    break
+                if closing.is_set():
+                    break
+                nodes = [readdress if n == node else n for n in nodes]
+                node, readdress = readdress, False
+                targets.discard_through(resume.revision)
+                target = (0.,)*5
+                payload = Frame(0x100 + node, target_bytes(target), is_fd=True, brs=True)
+                last_ticket = None
+                outstanding = tx = rx = 0
+                batch.clear()
+                start = due = flush = last_feedback = perf_counter()
+                events.put(("renumbered", (node, samples.published)))
+                continue
             now = perf_counter()
             # A healthy USB write or TX echo alone cannot prove the RX path works.
             if transfer:
@@ -591,8 +670,22 @@ def run(target, factory, targets, jobs, events, samples, closing, progress, node
             if switching and now >= switch_deadline:
                 reject_switch(f"ID {switching.node} 状态无应答，未切换")
             if parameter and now > deadline:
-                complete_parameter(ACK if checking else None)
-                checking = False
+                if _renumber(parameter, node):
+                    # ACK lost: never repeat a write or assume a reboot succeeded.
+                    complete_parameter()
+                    events.put(("address_failed", None))
+                    break
+                if parameter[0] == 0x40 and read_attempts + 1 < READ_ATTEMPTS:
+                    # A scan can lose one SDO reply while the 1 ms target stream
+                    # and the target's feedback are sharing the bus. Reads have
+                    # no side effect, so re-issue the same request before giving
+                    # up. Writes/control words are deliberately never retried.
+                    read_attempts += 1
+                    bus.send(Frame(0x600 + node, parameter))
+                    deadline = perf_counter() + .25
+                else:
+                    complete_parameter(ACK if checking else None)
+                    checking = False
             if pending and now > deadline:
                 message = "执行回执超时" if checking else "控制应答超时"
                 checking = False

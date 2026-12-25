@@ -45,7 +45,9 @@ kth_status_t kth_configure(unsigned ch, uint8_t axis)
     if(ch!=KTH_C && kth_read_reg(ch,0x12,&comp)!=KTH_OK)return KTH_VERIFY;
     const unsigned count = ch==KTH_C?4:7;
     const uint8_t addr[]={0x19,0x0d,6,7,0x11,0x12,0x16};
-    const uint8_t value[]={axis,ch==KTH_C?0x66:0x88,0,high&128,
+    // C is the low-speed output-side sensor. Use its deeper filter (FW=0xAA,
+    // ~48 Hz position bandwidth, 14-bit effective resolution) to cut angle noise.
+    const uint8_t value[]={axis,ch==KTH_C?0xAA:0x88,0,high&128,
                            ch==KTH_A?0x0c:0x14,(comp&0xf8)|2,8};
 #else
     const unsigned count = 4u;

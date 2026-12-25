@@ -41,6 +41,34 @@ float axis_pole(axis_pole_t *p,float hz,float rate)
 }
 #endif
 
+#ifdef GD_CONSOLE
+// Fraction of the SVPWM linear circle kept as regulation headroom. The circle
+// radius is already reduced by cfg->modulation; this reserve keeps the current
+// loop off the boundary where the sub-harmonic (5th/7th order) limit cycle forms.
+#define AXIS_VOLTAGE_HEADROOM 0.92f
+
+float axis_voltage_iq_limit(float iq_req, float omega_e_rad_s, float vbus_v)
+{
+    const axis_current_cfg_t *cfg = &axis_current_cfg;
+    const float u = vbus_v * voltage_scale * AXIS_VOLTAGE_HEADROOM;
+    if (!(u > 0.0f)) return 0.0f;
+    // |V|^2 = (we Lq Iq)^2 + (Rs Iq + we flux)^2 <= u^2  ->  a Iq^2 + b Iq + c <= 0
+    const float we = omega_e_rad_s;
+    const float rs = cfg->resistance_ohm;
+    const float lq = cfg->lq_h;
+    const float flux = cfg->flux_wb;
+    const float a = we * we * lq * lq + rs * rs;
+    const float b = 2.0f * rs * we * flux;
+    const float c = we * we * flux * flux - u * u;
+    const float disc = b * b - 4.0f * a * c;
+    if (disc <= 0.0f) return 0.0f; /* above the voltage-limited speed (no field weakening) */
+    const float sq = sqrtf(disc);
+    const float lo = (-b - sq) / (2.0f * a);
+    const float hi = (-b + sq) / (2.0f * a);
+    return axis_clamp(iq_req, lo, hi);
+}
+#endif
+
 void axis_current_loop_init(void)
 {
     const axis_current_cfg_t *cfg = &axis_current_cfg;
@@ -99,11 +127,12 @@ void axis_current_loop(void)
     integral_v.q += ki_half_dt.q * (error.q + prev_error_a.q);
     prev_error_a = error;
 
-    /* PI 输出叠加交叉耦合与反电动势前馈。 */
+    /* PI 输出叠加交叉耦合与反电动势前馈。解耦项用参考电流（而非瞬时测量
+     * 电流），避免把测量噪声乘 ω 注回电压，也减少积分器在高速下的抖动。 */
     const float omega = fb->omega_e_rad_s;
     axis_dq_t request_v = {
-        .d = kp.d * error.d + integral_v.d - omega * cfg->lq_h * current.q,
-        .q = kp.q * error.q + integral_v.q + omega * (cfg->ld_h * current.d + cfg->flux_wb),
+        .d = kp.d * error.d + integral_v.d - omega * cfg->lq_h * target.q,
+        .q = kp.q * error.q + integral_v.q + omega * (cfg->ld_h * target.d + cfg->flux_wb),
     };
 
 #ifdef GD_CONSOLE
