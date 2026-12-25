@@ -140,6 +140,8 @@ class Window(W.QWidget):
         self.retry_delay = .2
         self.retry_usb = False
         self.manual_stop = False
+        self.auto_connect = auto
+        self.resume_can_after_jlink = False
         self.probe = None
         self.next_probe = 0
         self.can_errors = 0
@@ -305,7 +307,8 @@ class Window(W.QWidget):
         if panel is self.motor_test and self.encoder_calib is None:
             try:
                 from app.ui.encoder_calibration import EncoderCalibrationPage
-                self.encoder_calib = EncoderCalibrationPage(self.disconnect_can)
+                self.encoder_calib = EncoderCalibrationPage(self.suspend_can_for_jlink)
+                self.encoder_calib.finished.connect(self.jlink_finished)
                 panel.addWidget(self.encoder_calib)
                 panel.setCurrentWidget(self.encoder_calib)
             except (ImportError, OSError) as exc:
@@ -349,11 +352,36 @@ class Window(W.QWidget):
     def flash_running(self, running):
         # Stop an offline CAN discovery/retry loop while SWD flashes the MCU.
         # If CAN is online, flash_available() has already refused the start.
-        if running and not self.online and (self.worker or self.retry_usb):
-            self.disconnect_can()
+        if running:
+            # A finished J-Link operation must bring CAN back automatically in
+            # the normal auto-connect app. --flash/--offline stay offline-by-entry.
+            self.resume_can_after_jlink = bool(self.auto_connect)
+            if not self.online and (self.worker or self.retry_usb):
+                self.disconnect_can()
         cal = getattr(self, "encoder_calib", None)
         if cal is not None:
             cal.set_external_busy(bool(running))
+        if not running:
+            self.jlink_finished()
+
+    def suspend_can_for_jlink(self):
+        """Pause CAN while an SWD/J-Link task flashes the target firmware."""
+        if self.quitting:
+            return
+        self.resume_can_after_jlink = bool(self.auto_connect)
+        if self.worker or self.retry_usb or self.online:
+            self.disconnect_can()
+
+    def jlink_finished(self):
+        """Resume normal CAN discovery after J-Link calibration/flashing."""
+        if self.quitting or not self.resume_can_after_jlink:
+            return
+        self.resume_can_after_jlink = False
+        self.manual_stop = False
+        self.retry_usb = True
+        self.next_probe = perf_counter()
+        self.retry_delay = .2
+        self.refresh()
 
     def detach_panel(self, index, point):
         tabs = self.bar.tabs
@@ -514,6 +542,10 @@ class Window(W.QWidget):
         self.refresh()
 
     def toggle(self):
+        if getattr(self, "encoder_calib", None) is not None and self.encoder_calib.busy:
+            self.link_error = "编码器校准中，请先完成校准并恢复原程序"
+            self.refresh()
+            return
         if self.flash and self.flash.job:
             self.link_error = "请先停止批量烧录再连接 CAN"
             return
@@ -837,6 +869,7 @@ class Window(W.QWidget):
         cal = getattr(self, "encoder_calib", None)
         if cal is not None and cal.busy:
             event.ignore()
+            self.resume_can_after_jlink = False
             cal.finished.connect(self.close, Qt.UniqueConnection)
             if not cal.stop.is_set():
                 cal.request_stop()

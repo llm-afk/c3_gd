@@ -84,6 +84,55 @@ class EncoderCalibrationTests(unittest.TestCase):
         # page exists in the same executable.
         self.assertNotIn("app.encoder_calibration.probe", sys.modules)
 
+    def test_jlink_end_resumes_can_in_auto_mode_only(self):
+        w = Window(auto=False)
+        try:
+            w.timer.stop()
+            w.bar.tabs.setCurrentIndex(w.panels.index(w.motor_test))
+            w.auto_connect = True
+            w.manual_stop = True
+            w.suspend_can_for_jlink()
+            self.assertTrue(w.resume_can_after_jlink)
+            w.encoder_calib.finished.emit()
+            self.assertFalse(w.manual_stop)
+            self.assertTrue(w.retry_usb)
+            self.assertFalse(w.resume_can_after_jlink)
+            # manual disconnect after J-Link must win again
+            w.disconnect_can()
+            self.assertTrue(w.manual_stop)
+            self.assertFalse(w.retry_usb)
+        finally:
+            w.worker = None
+            w.retry_usb = False
+            w.close()
+
+    def test_offline_or_flash_entry_does_not_auto_resume_can(self):
+        w = Window(auto=False)
+        try:
+            w.timer.stop()
+            w.bar.tabs.setCurrentIndex(w.panels.index(w.motor_test))
+            w.suspend_can_for_jlink()
+            self.assertFalse(w.resume_can_after_jlink)
+            w.encoder_calib.finished.emit()
+            self.assertFalse(w.retry_usb)
+        finally:
+            w.worker = None
+            w.retry_usb = False
+            w.close()
+
+    def test_manual_can_connect_refused_while_calibration_busy(self):
+        w = Window(auto=False)
+        try:
+            w.timer.stop()
+            w.bar.tabs.setCurrentIndex(w.panels.index(w.motor_test))
+            w.encoder_calib.busy = True
+            w.toggle()
+            self.assertIsNone(w.worker)
+            self.assertIn("校准中", w.link_error)
+            w.encoder_calib.busy = False
+        finally:
+            w.close()
+
 
 if __name__ == "__main__":
     unittest.main()
