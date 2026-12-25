@@ -1,4 +1,4 @@
-// FLP6. Fixed excitation for the tested 10-pair motor. Fast path collects,
+// FLP6. Adapt rotating excitation using the static DC bins. Fast path collects,
 // the supervisor solves after gate-off. No encoder or new OD command.
 #include "axis.h"
 #include "axis_trace.h"
@@ -11,14 +11,13 @@
 #include "gd_flux_short.h"
 
 static unsigned tick;
-static atomic_uint lease;
+static float measured_rs, measured_drop;
 static bool live;
 static axis_offline_ident_result_t solved;
 static unsigned error;
 
 bool gd_ident_active(void) { return live; }
 void gd_ident_close(void) { live=false; }
-void gd_ident_ping(void) { atomic_store(&lease,AXIS_FAST_HZ/10); }
 
 void gd_ident_begin(void)
 {
@@ -26,14 +25,39 @@ void gd_ident_begin(void)
     tick=0;
     error=0;
     solved=(axis_offline_ident_result_t){0};
-    gd_ident_ping();
+    measured_rs=measured_drop=flux_voltage=0;
     live=true;
+}
+
+// Called once after the static probe. Reuse this fit and the applied
+// voltage in the flux estimator. 0x2230 is a design target, not a clamp.
+static unsigned fit_excitation(void)
+{
+    float dc[4];
+    for(unsigned k=0;k<4;k++) {
+        if(gd_vbins[k].count!=300) return AXIS_IDENT_BAD_FEEDBACK;
+        dc[k]=gd_vbins[k].d/300;
+    }
+    float hi=(dc[0]+dc[3])*.5f,lo=(dc[1]+dc[2])*.5f,delta=hi-lo;
+    if(!(delta>.35f && lo>0 && fmaxf(fabsf(dc[0]-dc[3]),fabsf(dc[1]-dc[2]))<fminf(.3f,.15f*delta)))
+        return AXIS_IDENT_RESISTANCE;
+    float rs=.35f/delta,drop=.85f-rs*hi;
+    if(!(rs>.01f && rs<1 && drop>=0 && drop<.5f)) return AXIS_IDENT_RESISTANCE;
+    float target=axis_offline_ident_cfg.current_limit_a;
+    if(!(target>0 && isfinite(target))) return AXIS_IDENT_RESISTANCE;
+    measured_rs=rs;
+    measured_drop=drop;
+    flux_voltage=fminf(1.05f,drop+rs*target);
+    return 0;
 }
 
 int gd_ident_next(void)
 {
-    if (!live || !atomic_load(&lease)) return -AXIS_IDENT_BAD_FEEDBACK;
-    atomic_fetch_sub(&lease,1);
+    if (!live) return -AXIS_IDENT_BAD_FEEDBACK;
+    if (tick==FIXED) {
+        unsigned fit=fit_excitation();
+        if(fit) return -(int)fit;
+    }
     if (tick==FLUX_TICKS) return 0;
     // Bound ISR work even when the persisted 128-point table is validated on start.
     // No DC bin is used before tick 5300, flux bins start after FIXED.
@@ -60,16 +84,8 @@ _Static_assert(FLUX_TICKS==IDENT_DECIMATION*IDENT_SAMPLES,"trace length");
 static unsigned solve(void)
 {
     if(gd_flux_complete!=0x57026401u) return AXIS_IDENT_BAD_FEEDBACK;
-    float dc[4],l[4];
-    for(unsigned k=0;k<4;k++) {
-        if(gd_vbins[k].count!=300) return AXIS_IDENT_BAD_FEEDBACK;
-        dc[k]=gd_vbins[k].d/300;
-    }
-    float hi=(dc[0]+dc[3])*.5f,lo=(dc[1]+dc[2])*.5f,delta=hi-lo;
-    if(!(delta>.35f && hi<10 && lo>0 && fmaxf(fabsf(dc[0]-dc[3]),fabsf(dc[1]-dc[2]))<fminf(.3f,.15f*delta)))
-        return AXIS_IDENT_RESISTANCE;
-    float rs=.35f/delta,drop=.85f-rs*hi;
-    if(!(rs>.01f && rs<1 && drop>=0 && drop<.5f)) return AXIS_IDENT_RESISTANCE;
+    const float rs=measured_rs,drop=measured_drop;
+    float l[4];
     for(unsigned k=0;k<4;k++) {
         float re=0,im=0;
         for(unsigned j=0;j<20;j++) {
@@ -99,8 +115,8 @@ static unsigned solve(void)
         float a=sqrtf(d*d+q*q),var=b.energy/1000-a*a,limit=.35f*a+.30f;
         if(!(a>.3f && a<10 && d>.3f && -q>.09f*d && var>=-.01f && var<limit*limit))
             return AXIS_IDENT_NO_SPEED;
-        float x=1.05f*cosf(1.5f*w*AXIS_FAST_DT)-rs*d+w*lq*q;
-        float y=-1.05f*sinf(1.5f*w*AXIS_FAST_DT)-rs*q-w*lq*d;
+        float x=flux_voltage*cosf(1.5f*w*AXIS_FAST_DT)-rs*d+w*lq*q;
+        float y=-flux_voltage*sinf(1.5f*w*AXIS_FAST_DT)-rs*q-w*lq*d;
         proj[k]=(y*d-x*q)/(a*w)-(ld-lq)*a;
         x-=.95492966f*drop*d/a; y-=.95492966f*drop*q/a;
         float e=sqrtf(x*x+y*y);

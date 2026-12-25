@@ -204,8 +204,11 @@ int main(int argc,char **argv){
             puts("PASS AB stopped ADC");return 0;
         }
         if(getenv("CHECK_LEASE")){
+            advance(500);CHECK(enabled);
+            CHECK(READ(0x2102)==OP_RUNNING);
+            advance(900);CHECK(enabled);
             advance(110);CHECK(!enabled && !sys_fb.calibrated);
-            puts("PASS AB lease");return 0;
+            puts("PASS AB SDO keepalive and CAN loss");return 0;
         }
         for(unsigned i=0;i<2600 && sys_fb.op[OP_CALIB]==OP_RUNNING;i++){
             send_frame((com_can_frame_t){.can_id=0x401,.dlc=4,.data={2,1}});
@@ -268,6 +271,24 @@ int main(int argc,char **argv){
     }
     const float initial_kt=1.5f*10*.0054385f*30.25f;
     CHECK(fabsf(real_word(READ(0x2508))-initial_kt)<1e-5f);
+    if(getenv("CHECK_ADAPT")){
+        CHECK(sdo(0x2230,CS_W_4,0x40c00000u)==CS_W_ACK); // 6 A
+        advance(10);
+        issue_cmd(SYS_IDENTIFY,OP_RUNNING);
+        for(unsigned k=0;k<13;k++){
+            advance(100);
+            CHECK(READ(0x2103)==OP_RUNNING);
+        }
+        float alpha=bus*(2*duty.duty_a-duty.duty_b-duty.duty_c)/3;
+        float beta=bus*(duty.duty_b-duty.duty_c)*AXIS_INV_SQRT3_F;
+        float volts=hypotf(alpha,beta);
+        printf("Adaptive excitation %.4f V\n",volts);
+        CHECK(fabsf(volts-(.1205f*6+.19f))<.02f);
+        for(unsigned k=0;k<13;k++){advance(100);(void)READ(0x2103);}
+        CHECK(!enabled && READ(0x2103)==OP_SUCCESS);
+        CHECK(fabsf(real_word(READ(0x211b))-.005f)<.0002f);
+        puts("PASS adaptive identification with SDO only");return 0;
+    }
     unsigned old=READ(0x2300);
     issue_cmd(SYS_IDENTIFY,OP_RUNNING);
     CHECK(enabled);
@@ -324,8 +345,11 @@ int main(int argc,char **argv){
     }
     printf("Fixed LUT Kt %.6f Nm/A after flux write\n",real_word(READ(0x2508)));
     issue_cmd(SYS_IDENTIFY,OP_RUNNING);
-    advance(125);
-    CHECK(!enabled && READ(0x2103)==OP_FAILED && READ(0x211b)==prior);
+    advance(500);CHECK(enabled && READ(0x2103)==OP_RUNNING);
+    advance(900);CHECK(enabled);
+    advance(110);
+    CHECK(!enabled && READ(0x2103)==OP_INTERRUPTED && READ(0x211b)==prior);
+    puts("PASS identification SDO keepalive and CAN loss");
     issue_cmd(SYS_IDENTIFY,OP_RUNNING);
     issue_cmd(SYS_DISABLE,OP_SUCCESS);
     CHECK(!enabled && READ(0x2103)==OP_INTERRUPTED);

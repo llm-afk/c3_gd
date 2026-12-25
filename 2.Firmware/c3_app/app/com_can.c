@@ -1,7 +1,6 @@
 #include <stdatomic.h>
 #include "com_can.h"
 #ifdef GD_CONSOLE
-#include "gd_console_ident.h"
 #include "gd_board.h"
 #endif
 #include "axis_trace.h"
@@ -127,10 +126,6 @@ static bool trace_page(uint8_t *d)
     unsigned count = meta & 65535u, stage = (meta >> 16) & 255u;
     if (cal && !(stage & 0x30)) count = 0; // wait for direction
     if (count > (cal ? CAL_SAMPLES : IDENT_SAMPLES) || start > count) return false;
-#ifdef GD_CONSOLE
-    if (cal && sys_fb.op[OP_CALIB]==OP_RUNNING) gd_cal_ping();
-    if (!cal && sys_fb.op[OP_IDENT]==OP_RUNNING) gd_ident_ping();
-#endif
     unsigned size = count - start;
     const unsigned offset = live ? 40u : 32u;
     const unsigned capacity = (64u-offset)/(cal ? 2u : 4u);

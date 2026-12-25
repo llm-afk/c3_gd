@@ -16,6 +16,6 @@ with tempfile.TemporaryDirectory() as tmp:
         *[s for s in CONTROL if 'axis_encoder_pair.c' not in str(s)],
         'platform/gd/gd_console_ident.c','-lm','-o',exe],cwd=app,check=True)
     import os
-    for extra in ({},{"CHECK_AB":"1","CHECK_STOP":"1"},{"CHECK_AB":"1","CHECK_LEASE":"1"},{"CHECK_AB":"1"}, *({"CHECK_AB":"1","TEST_POLES":str(p)} for p in (3,7,12,16,50))):
+    for extra in ({},{"CHECK_ADAPT":"1"},{"CHECK_AB":"1","CHECK_STOP":"1"},{"CHECK_AB":"1","CHECK_LEASE":"1"},{"CHECK_AB":"1"}, *({"CHECK_AB":"1","TEST_POLES":str(p)} for p in (3,7,12,16,50))):
         subprocess.run([exe,frames,image],check=True,timeout=40,env={**os.environ,**extra})
     subprocess.run([sys.executable,'-B','-X','utf8',gd/'console_ui.py',ui,frames,image],check=True)

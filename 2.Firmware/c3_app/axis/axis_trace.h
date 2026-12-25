@@ -16,7 +16,6 @@ enum { IDENT_DECIMATION = AXIS_FAST_HZ / 250u }; // 250 Hz, same 2.56 s trace du
 enum { IDENT_DECIMATION = 10 };
 #endif
 #ifdef GD_CONSOLE
-void gd_cal_ping(void);
 enum { CAL_SAMPLES = 640,
 #else
 enum { CAL_SAMPLES = 576,

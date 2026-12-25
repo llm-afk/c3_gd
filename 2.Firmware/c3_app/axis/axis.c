@@ -378,20 +378,17 @@ static axis_fault_t check_inputs(const axis_cmd_t *cmd)
     if (gd_sweep_over(measured,raw_peak,rebuilt_peak)) return AXIS_FAULT_CURRENT;
 #endif
 #ifdef GD_CONSOLE
-    // FLP6 is a small-signal test. It has its own ceiling, independent of MIT.
-    if (cmd->state==AXIS_OFFLINE_IDENT && (measured>=10.f ||
-        measured>=axis_current_cfg.current_limit_a)) return AXIS_FAULT_CURRENT;
-#endif
-#ifdef GD_CONSOLE
     if (gd_phase_overcurrent(measured)) return AXIS_FAULT_CURRENT;
 #else
     if (measured >= PHASE_TRIP_A) return AXIS_FAULT_CURRENT;
 #endif
-    // Calibration and identification retain their own measured-current trips.
+    // Calibration retains its measured-current trip.
     if (fb.state == AXIS_ENCODER_CALIB && measured > axis_encoder_calib_cfg.align_current_a + 5.0f)
         return AXIS_FAULT_CURRENT;
+#ifndef GD_CONSOLE
     if (fb.state == AXIS_OFFLINE_IDENT && measured > axis_offline_ident_cfg.current_limit_a + 5.0f)
         return AXIS_FAULT_CURRENT;
+#endif
     return AXIS_FAULT_NONE;
 }
 

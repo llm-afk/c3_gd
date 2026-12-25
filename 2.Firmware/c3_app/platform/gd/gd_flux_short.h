@@ -13,6 +13,11 @@ typedef struct {float d,q,energy; uint32_t n;} flux_bin_t;
 _Static_assert(sizeof(flux_bin_t)==16,"flux file ABI");
 volatile flux_bin_t gd_flux_bins[4];
 volatile uint32_t gd_flux_complete;
+#ifdef GD_CONSOLE
+static float flux_voltage;
+#else
+static const float flux_voltage=1.05f;
+#endif
 static bool flux_step(unsigned tick,float bus,axis_phase_current_t i,record_t *r)
 {
     static uint32_t phi;
@@ -23,8 +28,8 @@ static bool flux_step(unsigned tick,float bus,axis_phase_current_t i,record_t *r
     if(tick>=FLUX_TICKS || !isfinite(bus) || bus<20 || bus>40 ||
        !isfinite(i.ia+i.ib+i.ic)) return false;
     unsigned k=(tick-FIXED)/GD_FLUX_DIV, sub=(tick-FIXED)%GD_FLUX_DIV;
-    float u=1.05f,hz=0;
-    if(k<BLEND) u=.70f+.35f*smooth_v((float)k/(BLEND-1));
+    float u=flux_voltage,hz=0;
+    if(k<BLEND) u=.70f+(flux_voltage-.70f)*smooth_v((float)k/(BLEND-1));
     else if(k<FORWARD) hz=5*smooth_v((float)(k-BLEND)/(RAMP-1));
     else if(k<TURN) hz=5;
     else if(k<REVERSE) hz=5-10*smooth_v((float)(k-TURN)/(2*RAMP-1));

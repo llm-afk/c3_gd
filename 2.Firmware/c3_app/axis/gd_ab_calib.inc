@@ -34,8 +34,6 @@ static struct {
 static int16_t lo[1000], hi[1000], preview[256];
 static axis_encoder_table_t positive;
 volatile unsigned gd_ab_stats[8];
-static atomic_uint lease;
-void gd_cal_ping(void){atomic_store(&lease,1000);}
 unsigned axis_encoder_calib_duration_ms(const axis_encoder_calib_cfg_t *c){
     return gd_scan_poles_valid(c->pole_pairs) && c->align_current_a>0 && c->align_current_a<=10 ? END/10+100 : 0;
 }
@@ -57,7 +55,6 @@ void axis_encoder_calib_init(void){
     o->result.table.c_reverse=0;
     for(unsigned i=0;i<4;i++)o->result.table.pair_q6[i]=0;
     // All other fields are assigned before the result can be published.
-    gd_cal_ping();
 }
 static void abort_scan(unsigned reason){
     axis_encoder_calib_output.state=AXIS_ENCODER_CALIB_FAILED;
@@ -88,8 +85,6 @@ void axis_encoder_calib_loop(void){
     if(!axis_encoder_calib_cmd.run){axis_encoder_calib_init();return;}
     if(o->state>=AXIS_ENCODER_CALIB_DONE)return;
     o->state=AXIS_ENCODER_CALIB_RUNNING;
-    if(!atomic_load(&lease)){abort_scan(6);return;}
-    atomic_fetch_sub(&lease,1);
     const unsigned poles=axis_encoder_calib_cfg.pole_pairs;
     unsigned t=r.t++;
     bool rev=t>=REVERSE;
