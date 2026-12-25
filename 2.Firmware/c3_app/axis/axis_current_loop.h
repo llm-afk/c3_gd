@@ -2,6 +2,7 @@
 #define AXIS_CURRENT_LOOP_H
 
 #include "axis_misc.h"
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,6 +54,7 @@ extern axis_pwm_duty_t axis_current_output;  // 三相上管占空比 [0, 1]
 #ifdef GD_CONSOLE
 typedef struct {float hz,alpha;} axis_pole_t;
 float axis_pole(axis_pole_t *state,float hz,float rate);
+bool gd_phase_overcurrent(float raw_peak_a);
 #endif
 /* 首次使用或停机重配时调用，预计算系数并清空积分和历史误差。 */
 void axis_current_loop_init(void);

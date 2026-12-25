@@ -18,7 +18,9 @@ bool gd_axis_permit(void){return gd_permit;}
 #define OFFSET_SAMPLES (AXIS_FAST_HZ / 10u)
 #define ENCODER_SETTLE_TICKS (AXIS_FAST_HZ / 50u)
 #include "axis_offset_check.h"
+#ifndef GD_CONSOLE
 #define PHASE_TRIP_A 120.0f
+#endif
 
 static axis_rebuild_t sample_phase;
 #ifdef GD_DYNAMIC_PAIR
@@ -380,7 +382,11 @@ static axis_fault_t check_inputs(const axis_cmd_t *cmd)
     if (cmd->state==AXIS_OFFLINE_IDENT && (measured>=10.f ||
         measured>=axis_current_cfg.current_limit_a)) return AXIS_FAULT_CURRENT;
 #endif
+#ifdef GD_CONSOLE
+    if (gd_phase_overcurrent(measured)) return AXIS_FAULT_CURRENT;
+#else
     if (measured >= PHASE_TRIP_A) return AXIS_FAULT_CURRENT;
+#endif
     // Calibration and identification retain their own measured-current trips.
     if (fb.state == AXIS_ENCODER_CALIB && measured > axis_encoder_calib_cfg.align_current_a + 5.0f)
         return AXIS_FAULT_CURRENT;
@@ -949,7 +955,7 @@ static void collect_snapshot(void)
 
 #ifdef GD_CONSOLE
 // Configurable digital poles at 1 kHz. Invalid samples never enter temperature math.
-// Filter the open/short indication separately, fail closed on invalid startup.
+// Filter the open/short indication separately, report invalid startup via PDO.
 _Static_assert(AXIS_SLOW_HZ==1000u, "Recompute NTC pole");
 typedef struct { float temp,bad; bool ready; axis_pole_t pole; } ntc_filter_t;
 static float ntc_report(float sample,ntc_filter_t *f,float hz)

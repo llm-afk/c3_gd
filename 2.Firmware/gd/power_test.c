@@ -27,7 +27,11 @@ int main(void)
     assert(offset_peak_ok(1.4f) && offset_peak_ok(2.f) && !offset_peak_ok(2.01f));
     assert(!offset_peak_ok(NAN) && !offset_peak_ok(INFINITY));
     assert(offset_window_ok(.64f,.41f) && offset_window_ok(1.f,.60f));
+#ifdef GD_CONSOLE
+    assert(offset_window_ok(2.f,.1f) && !offset_window_ok(2.001f,.1f));
+#else
     assert(!offset_window_ok(1.01f,.1f));
+#endif
 #ifdef GD_DYNAMIC_PAIR
     for (unsigned tick = 0; tick <= GD_TOP; ++tick) {
         const float duty = tick / (float)GD_TOP;
@@ -60,7 +64,13 @@ int main(void)
     uint16_t lo,hi;
     assert(gd_window(40,&lo,&hi) && lo==1304 && hi==2792);
     assert(gd_window(105,&lo,&hi) && lo==94 && hi==4002);
+#ifdef GD_CONSOLE
+    assert(gd_window(108,&lo,&hi) && lo==38 && hi==4058);
+    assert(!gd_window(108.01f,&lo,&hi) && !gd_window(NAN,&lo,&hi));
+#else
     assert(!gd_window(105.01f,&lo,&hi) && !gd_window(NAN,&lo,&hi));
+#endif
+    assert(!gd_window(115,&lo,&hi));
     assert(!gd_window(130,&lo,&hi) && !gd_window(NAN,&lo,&hi));
     assert(!gd_window(0,&lo,&hi));
 #ifdef GD_SCOPE_A

@@ -128,6 +128,29 @@ static void check_iap(const char *file){
 }
 int main(int argc,char **argv){
     CHECK(argc==3);
+    axis_protection_init();
+    axis_protection_fb=(axis_protection_fb_t){.motor_c=NAN,.driver_c=NAN};
+    axis_protection_loop();
+    CHECK(!axis_protection_output.active);
+    axis_protection_fb.motor_c=150;axis_protection_fb.driver_c=100;
+    axis_protection_loop();
+    CHECK(axis_protection_output.active==AXIS_NTC_TRIP_MASK);
+    axis_protection_fb.motor_c=NAN;axis_protection_fb.driver_c=NAN;
+    axis_protection_loop();
+    CHECK(axis_protection_output.active==AXIS_NTC_TRIP_MASK);
+    axis_protection_fb.motor_c=25;axis_protection_fb.driver_c=25;
+    axis_protection_loop();
+    CHECK(!axis_protection_output.active);
+    axis_current_loop_init();
+    // Default 2 kHz envelope at 10 kHz crosses 105 A on tick 4 for a 107 A step.
+    for(int k=0;k<3;k++) CHECK(!gd_phase_overcurrent(107.f));
+    CHECK(gd_phase_overcurrent(107.f));
+    axis_current_loop_init();
+    for(int k=0;k<100;k++) CHECK(!gd_phase_overcurrent(104.9f));
+    CHECK(gd_phase_overcurrent(105.2f) && gd_phase_overcurrent(NAN));
+    axis_current_loop_init();
+    CHECK(!gd_phase_overcurrent(0.f));
+    puts("PASS GD phase envelope, NTC loss and valid hot trip retention");
     bus=33; bad_encoder=true;
     com_can_init();advance(1550);
     CHECK(!(sys_error_bits(sys_errors())&AXIS_FAULT_BIT(AXIS_FAULT_CAN_TIMEOUT)));
@@ -145,6 +168,22 @@ int main(int argc,char **argv){
     CHECK(real_word(READ(0x2200))==100 && real_word(READ(0x2201))==.9f);
     CHECK(real_word(READ(0x2279))==20 && real_word(READ(0x227a))==70);
     CHECK(READ(0x2250)==10 && !READ(0x2118));
+    _Static_assert(AXIS_FAULT_UNCALIBRATED==12 && AXIS_FAULT_TEMPERATURE==9 &&
+                   AXIS_FAULT_DRIVER_TEMP==18, "fault wire IDs changed");
+    float saved_motor=axis_fb.motor_c,saved_driver=axis_fb.driver_c;
+    for(unsigned missing=1;missing<=3;missing++){
+        axis_fb.motor_c=(missing&1)?NAN:25.f;
+        axis_fb.driver_c=(missing&2)?NAN:32.f;
+        send_frame((com_can_frame_t){.can_id=0x101,.dlc=canfd_len_to_dlc(16)});
+        int16_t temps[2];uint32_t flags;
+        memcpy(temps,response.data+12,sizeof temps);
+        memcpy(&flags,response.data+16,sizeof flags);
+        CHECK(temps[0]==((missing&1)?INT16_MIN:250));
+        CHECK(temps[1]==((missing&2)?INT16_MIN:320));
+        CHECK(!(flags&(1u<<11)));
+    }
+    axis_fb.motor_c=saved_motor;axis_fb.driver_c=saved_driver;
+    puts("PASS PDO independent temperature sentinels and reserved bit 11");
     send_frame((com_can_frame_t){.can_id=0x101,.dlc=canfd_len_to_dlc(16)});
     CHECK(response.can_id==0x191 && canfd_dlc_to_len(response.dlc)==20 && response.data[17]==16);
     issue_cmd(SYS_ENABLE,OP_REJECTED);

@@ -13,8 +13,11 @@ static inline void gd_gate_break(void)
 
 // Caller serializes this short check with the ADC IRQ and verifies board readiness.
 typedef enum {
-    GATE_OK, GATE_STAGE, GATE_TRIPPED, GATE_INACTIVE, GATE_MOTOR_NTC,
-    GATE_DRIVER_NTC, GATE_LOCKED, GATE_BREAK, GATE_CONFIG, GATE_TIMER_OFF,
+    GATE_OK, GATE_STAGE, GATE_TRIPPED, GATE_INACTIVE,
+#ifdef GD_SWEEP
+    GATE_MOTOR_NTC, GATE_DRIVER_NTC,
+#endif
+    GATE_LOCKED=6, GATE_BREAK, GATE_CONFIG, GATE_TIMER_OFF,
     GATE_ADC0_TRIP, GATE_ADC1_TRIP, GATE_ADC0_WD, GATE_ADC1_WD,
     GATE_ADC0_IRQ, GATE_ADC1_IRQ, GATE_POEN_READBACK
 } gd_gate_result_t;

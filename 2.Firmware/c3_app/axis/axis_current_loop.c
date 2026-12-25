@@ -15,10 +15,19 @@ static float voltage_scale;
 static float angle_scale;
 #ifdef GD_CONSOLE
 #include "axis_timing.h"
+#include "axis_current_limits.h"
 #include <math.h>
 _Static_assert(AXIS_FAST_HZ==10000u, "Recompute current pole for new sample rate");
 static axis_dq_t pi_feedback;
 static axis_pole_t current_pole;
+static float filtered_peak_a;
+// Filter the nonnegative phase envelope, without cancellation on sign changes.
+bool gd_phase_overcurrent(float raw_peak_a)
+{
+    if (!isfinite(raw_peak_a)) return true;
+    filtered_peak_a += current_pole.alpha * (raw_peak_a - filtered_peak_a);
+    return filtered_peak_a >= GD_PHASE_TRIP_A;
+}
 // Exact discrete one-pole -3 dB relation. Update only on a settings change.
 float axis_pole(axis_pole_t *p,float hz,float rate)
 {
@@ -50,6 +59,7 @@ void axis_current_loop_init(void)
 #ifdef GD_CONSOLE
     axis_pole(&current_pole,cfg->ifc,AXIS_FAST_HZ);
     pi_feedback = (axis_dq_t){0};
+    filtered_peak_a = 0.f;
 #endif
     integral_v = (axis_dq_t){0};
     axis_current_voltage_v = (axis_dq_t){0};

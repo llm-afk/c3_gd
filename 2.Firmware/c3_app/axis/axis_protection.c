@@ -27,7 +27,12 @@ static float release_c(float threshold)
 static uint32_t ntc_trip(uint32_t active, float value, float threshold, axis_fault_t reason)
 {
     const uint32_t bit = AXIS_FAULT_BIT(reason);
+#ifdef GD_CONSOLE
+    // Report invalid NTC via PDO sentinel. Never release a previous hot trip on loss.
+    if (!isfinite(value)) return active;
+#else
     if (!isfinite(value)) return active | AXIS_FAULT_BIT(AXIS_FAULT_NTC);
+#endif
     if (value >= threshold) return active | bit;
     if (value <= release_c(threshold)) return active & ~bit;
     return active;
@@ -38,7 +43,9 @@ void axis_protection_loop(void)
     const axis_protection_cfg_t *c = &axis_protection_cfg;
     const axis_protection_fb_t *f = &axis_protection_fb;
     uint32_t active = axis_protection_output.active;
+#ifndef GD_CONSOLE
     active &= ~AXIS_FAULT_BIT(AXIS_FAULT_NTC);
+#endif
     active = ntc_trip(active, f->motor_c, c->motor_trip_c, AXIS_FAULT_TEMPERATURE);
     active = ntc_trip(active, f->driver_c, c->driver_trip_c, AXIS_FAULT_DRIVER_TEMP);
 #if AXIS_WINDING_TRIP_ENABLED
@@ -48,7 +55,7 @@ void axis_protection_loop(void)
     // No new resistance samples with the bridge off. Expiry alone cannot clear
     // the latch. Require both NTCs cool before permitting explicit software reset.
     if ((active & winding) && (!valid || f->winding_c < c->winding_trip_c) &&
-        !(active & AXIS_FAULT_BIT(AXIS_FAULT_NTC)) &&
+        isfinite(f->motor_c) && isfinite(f->driver_c) &&
         f->motor_c <= release_c(c->motor_trip_c) &&
         f->driver_c <= release_c(c->driver_trip_c))
         active &= ~winding;

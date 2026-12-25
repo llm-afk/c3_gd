@@ -178,8 +178,7 @@ static void pwm_enable(bool enable)
     else if (trip!=AXIS_FAULT_NONE) pre=GATE_TRIPPED;
 #ifdef GD_CONSOLE
     else if (!gd_ident_active() && !gd_axis_permit()) pre=GATE_INACTIVE;
-    else if (!isfinite(motor())) pre=GATE_MOTOR_NTC;
-    else if (!isfinite(driver())) pre=GATE_DRIVER_NTC;
+    // Sensor availability is reported upstream. Valid overtemperature remains local.
 #elif defined(GD_SWEEP)
     else if (!gd_sweep_active()) pre=GATE_INACTIVE;
     else if (!isfinite(motor())) pre=GATE_MOTOR_NTC;

@@ -243,7 +243,11 @@ static void test_protection(void)
     CHECK(led == SYS_LED_ERR && sys_fault_status.severity == SYS_STOPPED);
     temp = NAN;
     run(6);
+#ifdef GD_CONSOLE
+    CHECK(axis_fb.fault == AXIS_FAULT_TEMPERATURE && !(axis_fb.fault_latched & (1u<<11)));
+#else
     CHECK(axis_fb.fault == AXIS_FAULT_TEMPERATURE && (axis_fb.fault_latched & AXIS_FAULT_BIT(AXIS_FAULT_NTC)));
+#endif
     temp = 106;
     run(8);
     command(AXIS_INIT);
@@ -539,8 +543,18 @@ int main(int argc, char **argv)
         if (supply) bus = 0;
         else temp = hot ? 150 : NAN;
         run(230);
+#ifdef GD_CONSOLE
+        if (!hot && !supply) {
+            CHECK(!enabled && !starts && !(axis_fb.fault_latched & (1u<<11)));
+            return 0;
+        }
+#endif
         CHECK(!enabled && !starts && axis_fb.fault_latched);
+#ifndef GD_CONSOLE
         CHECK(axis_fb.fault == (supply ? AXIS_FAULT_UNDERVOLTAGE : hot ? AXIS_FAULT_TEMPERATURE : AXIS_FAULT_NTC));
+#else
+        CHECK(axis_fb.fault == (supply ? AXIS_FAULT_UNDERVOLTAGE : AXIS_FAULT_TEMPERATURE));
+#endif
         bus = 30;
         temp = 25;
         run(150);

@@ -24,7 +24,10 @@ typedef enum {
     AXIS_FAULT_TIMEOUT,
     AXIS_FAULT_TEMPERATURE,
     AXIS_FAULT_BREAK,
+#ifndef GD_CONSOLE
     AXIS_FAULT_NTC,
+#endif
+    // GD reserves bit 11. Missing readings use the per-channel PDO sentinel.
     AXIS_FAULT_UNCALIBRATED = 12,
     AXIS_FAULT_PWM_DMA = 15, // 13 and 14 retired, preserve wire IDs
     AXIS_FAULT_PWM_DEADLINE,
