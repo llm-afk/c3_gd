@@ -344,8 +344,12 @@ class Window(W.QWidget):
             panel.addWidget(note)
 
     def flash_available(self):
-        """J-Link batch flashing is independent of CANable presence/discovery."""
-        return not (self.online or self.iap.active or self.busy or self.quitting
+        """J-Link flashing no longer requires manually disconnecting CAN.
+
+        Confirming the start auto-suspends an online CAN worker; after flashing
+        the normal auto-connect path brings CANable back.
+        """
+        return not (self.iap.active or self.busy or self.quitting
                     or getattr(self, "encoder_calib", None) is not None
                     and self.encoder_calib.busy)
 
@@ -355,9 +359,7 @@ class Window(W.QWidget):
         if running:
             # A finished J-Link operation must bring CAN back automatically in
             # the normal auto-connect app. --flash/--offline stay offline-by-entry.
-            self.resume_can_after_jlink = bool(self.auto_connect)
-            if not self.online and (self.worker or self.retry_usb):
-                self.disconnect_can()
+            self.suspend_can_for_jlink()
         cal = getattr(self, "encoder_calib", None)
         if cal is not None:
             cal.set_external_busy(bool(running))

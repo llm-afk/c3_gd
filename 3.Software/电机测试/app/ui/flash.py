@@ -151,7 +151,7 @@ class FlashPanel(W.QScrollArea):
             self.start.setText('等待当前操作结束')
             return
         if not self.available():
-            self.show_status('请先断开 CAN 并结束其他调试任务')
+            self.show_status('请先结束其他控制、升级或校准任务')
             return
         paths = [Path(field.text().strip().strip('"')) for field in self.fields]
         try:

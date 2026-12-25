@@ -60,11 +60,21 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(self.win.flash.available())
         self.assertIsNone(self.win.flash.job)
 
-    def test_live_can_is_not_disconnected_by_flash_tab(self):
+    def test_flash_confirmation_auto_disconnects_can_then_resumes(self):
         self.event("open", (1, (1000000,4000000,.75,.65)))
         self.switch(3)
         self.link.closing.set.assert_not_called()
-        self.assertFalse(self.win.flash.available())
+        # Opening the tab does not disturb live CAN; confirming the flash start
+        # is handled by flash_running(True) from FlashPanel.
+        self.assertTrue(self.win.flash.available())
+        self.win.auto_connect = True
+        self.win.flash_running(True)
+        self.link.closing.set.assert_called_once()
+        self.assertFalse(self.win.online)
+        self.assertTrue(self.win.resume_can_after_jlink)
+        self.win.flash_running(False)
+        self.assertFalse(self.win.manual_stop)
+        self.assertTrue(self.win.retry_usb)
 
     def test_small_windows(self):
         w=self.win
