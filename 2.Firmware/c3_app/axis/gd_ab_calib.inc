@@ -96,7 +96,8 @@ void axis_encoder_calib_loop(void){
     if(t==REVERSE-1){
         r.forward_c=r.c_travel;r.c_travel=0;
         float expected=74.f*65536.f*axis_encoder_cfg.pri_teeth/(axis_encoder_cfg.gear_ratio*axis_encoder_cfg.sec_teeth);
-        if(!r.sa || r.points!=256 || fabsf(mag(r.forward_c)-expected)>.08f*expected){
+        // After the forward fit the trace holds 128 forward-table entries.
+        if(!r.sa || r.points!=128 || fabsf(mag(r.forward_c)-expected)>.08f*expected){
             abort_scan(AXIS_CALIB_TRAVEL_ERROR);return;
         }
     }
