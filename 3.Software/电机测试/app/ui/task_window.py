@@ -46,11 +46,17 @@ class Plot(W.QWidget):
         p.drawRoundedRect(QRectF(self.rect()).adjusted(.5,.5,-.5,-.5),7,7)
         p.setPen(QColor("#e5edf7"))
         p.drawText(14,23,self.title)
-        for j,name in enumerate(self.names):
-            x = self.width()-95*(len(self.names)-j)
+        cursor = self.width()-14
+        for j in range(len(self.names)-1,-1,-1):
+            name = self.names[j]
+            text_width = p.fontMetrics().horizontalAdvance(name)
+            cursor -= text_width
+            p.setPen(QColor("#e5edf7"))
+            p.drawText(cursor,23,name)
+            cursor -= 8
             p.setPen(QPen(QColor(COLORS[j]),1.5))
-            p.drawLine(x,18,x+14,18)
-            p.drawText(x+22,23,name)
+            p.drawLine(cursor-14,18,cursor,18)
+            cursor -= 14+14
         x,y,w,h = 64,41,self.width()-94,self.height()-69
         size = len(self.series[0])
         if self.count:
@@ -125,8 +131,9 @@ class TaskWindow(W.QDialog):
         if self.kind==1:
             self.dq_plot = Plot("实测电流  ·  A",("Id","Iq"),0," s")
             layout.addWidget(self.dq_plot,1)
-            self.plot = Plot("扫描误差  ·  机械角 °",("建表前","验证"),256,"°")
-            self.table = Plot("补偿表  ·  机械角 °",("拟合",),128,"°")
+            self.plot = Plot("扫描误差  ·  机械角 °",
+                             ("正扫误差表","反扫误差表","融合误差表"),128,"°")
+            self.table = Plot("等效误差  ·  机械角 °",("等效误差",),256,"°")
             layout.addWidget(self.plot,1)
             layout.addWidget(self.table,1)
             self.extra = W.QLabel()
@@ -287,12 +294,12 @@ class TaskWindow(W.QDialog):
             if dq and page["op"] == 1 and "elapsed_s" in page:
                 self.dq_plot.add_current(page["elapsed_s"], dq)
             for i,v in enumerate(pts,page["start"]):
-                if i<512:
-                    self.plot.series[i//256].append(v*360/65536)
-                else:
+                if i<384:
+                    self.plot.series[i//128].append(v*360/(65536*64))
+                elif i<640:
                     self.table.series[0].append(v*360/(65536*64))
-            a,b,c = self.summary()["samples"]
-            self.count.setText(f"建表前  {a}/256     验证  {b}/256     补偿  {c}/128")
+            a,b,c,d = self.summary()["samples"]
+            self.count.setText(f"正扫  {a}/128     反扫  {b}/128     融合  {c}/128     等效  {d}/256")
             if pts:
                 self.table.update()
         else:

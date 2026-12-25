@@ -63,7 +63,6 @@ static void abort_scan(unsigned reason){
 }
 static int delta(int x,int y){return (int16_t)(x-y);}
 static unsigned mag(int d){return d<0?(unsigned)-d:(unsigned)d;}
-static void point(int v){atomic_store(&cal_points[r.points++],(uint16_t)v);}
 static float smooth(float x){
     float y=x>.5f?1.f-x:x;
     float v=y*y*y*(10.f+y*(6.f*y-15.f));
@@ -132,12 +131,12 @@ void axis_encoder_calib_loop(void){
         if(s>=TRAIN && s<FIT){
             unsigned bin=((uint16_t)(fused-lut->origin+256))>>9;
             r.sum[bin]+=err;r.n[bin]++;
-            if(!rev && s<TRAIN+1000 && (s-TRAIN)*256>=r.points*1000)point(err);
         }
         if(s>=FIT && s<FIT+128){
             unsigned i=s-FIT;
             if(r.n[i]<30){abort_scan(AXIS_CALIB_FIT_ERROR);return;}
             int q=r.sum[i]*64/r.n[i];
+            int reverse_q=q;
             if(mag(q)>AXIS_ENCODER_FIT_LIMIT_Q6 || mag(q)*poles>AXIS_ENCODER_FIT_LIMIT_ELEC_Q6){abort_scan(AXIS_CALIB_FIT_ERROR);return;}
             if(rev)q=(q+positive.error_q6[i])/2;
             if((i && q-lut->error_q6[i-1]>=32768) ||
@@ -145,7 +144,18 @@ void axis_encoder_calib_loop(void){
                 abort_scan(AXIS_CALIB_FIT_ERROR);return;
             }
             lut->error_q6[i]=q;
-            if(!rev)positive.error_q6[i]=q;
+            if(rev){
+                // Trace layout: 0..127 forward table, 128..255 reverse table,
+                // 256..383 fused table. Publish both reverse and fused only
+                // after all 128 fused bins have passed their checks.
+                atomic_store(&cal_points[128+i],(uint16_t)reverse_q);
+                atomic_store(&cal_points[256+i],(uint16_t)q);
+                if(i==127)r.points=384;
+            }else{
+                positive.error_q6[i]=q;
+                atomic_store(&cal_points[i],(uint16_t)q);
+                r.points=i+1;
+            }
             if(i==127){
                 lut->length=128;
                 res->electrical_zero=axis_encoder_table_correct(lut,lut->origin);
@@ -172,9 +182,11 @@ void axis_encoder_calib_loop(void){
                 if(k<256){
                     unsigned j=(k*1000+255)/256;
                     unsigned phase=(r.first_phase+(uint32_t)(4294967.296f+.5f)*j)>>16;
-                    point(delta(axis_encoder_table_correct(lut,lut->origin+phase+preview[k]),
-                                res->electrical_zero+phase));
-                }else if(k<384)point(lut->error_q6[k-256]);
+                    unsigned v=delta(axis_encoder_table_correct(lut,lut->origin+phase+preview[k]),
+                                     res->electrical_zero+phase);
+                    atomic_store(&cal_points[384+k],(uint16_t)v);
+                    r.points=384+k+1;
+                }
             }
         }
     }
