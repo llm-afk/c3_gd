@@ -14,7 +14,6 @@ from app.communication.drive_status import ENABLE, DISABLE, ZERO, CALIBRATE, IDE
 from app.ui.navigation import PanelBar, FloatingPanel
 from app.ui.parameters import ParameterPanel
 from app.ui.upgrade import UpgradePanel
-from app.ui.wave_page import WavePage, PROBE_MODES
 from app.ui.scope import Scope, Timeline, render_linked
 
 
@@ -169,11 +168,6 @@ class Window(W.QWidget):
         self.probe_pages = W.QStackedWidget()
         self.pages.addWidget(self.probe_pages)
         self.waves = []
-        for name in PROBE_MODES:
-            page = WavePage(name)
-            page.switch.connect(self.probe_pages.setCurrentIndex)
-            self.waves.append(page)
-            self.probe_pages.addWidget(page)
         body = W.QHBoxLayout(self.control)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(10)
@@ -201,13 +195,16 @@ class Window(W.QWidget):
         self.iap = UpgradePanel(lambda: None if self.parameters.pending or self.parameters.scanning
                                 else self.parameter_link())
         self.pages.insertWidget(2, self.iap)
+        self.flash = None
+        self.flash_page = W.QStackedWidget()
+        self.pages.insertWidget(3, self.flash_page)
         self.motor_test = W.QFrame()
         self.motor_test.setObjectName("panel")
         empty = W.QLabel("单关节测试 · 暂无测试项目")
         empty.setStyleSheet("color:#95a7bc")
         W.QVBoxLayout(self.motor_test).addWidget(empty, 0, Qt.AlignCenter)
         self.pages.addWidget(self.motor_test)
-        self.panels = (self.control, self.parameters, self.iap, self.probe_pages, self.motor_test)
+        self.panels = (self.control, self.parameters, self.iap, self.flash_page, self.probe_pages, self.motor_test)
         self.floating = {}
         self.bar.tabs.currentChanged.connect(self.show_panel)
         self.bar.tabs.detach_requested.connect(self.detach_panel)
@@ -227,7 +224,7 @@ class Window(W.QWidget):
                                                    ctypes.byref(dark), ctypes.sizeof(dark))
         self.refresh()
         if auto:
-            QTimer.singleShot(0, self.toggle)
+            QTimer.singleShot(0, lambda: None if self.manual_stop or self.worker or self.quitting else self.toggle())
 
     def _build_controls(self, right):
         right.setSpacing(10)
@@ -297,12 +294,53 @@ class Window(W.QWidget):
         self._status_state = None
         right.addStretch()
 
+    def _load_optional(self, panel):
+        # An unprogrammed unit has no CAN endpoint. Only stop idle discovery.
+        if (panel is self.flash_page and not self.online and not self.busy
+                and not self.iap.active and not self.quitting and not self.last_connection):
+            self.disconnect_can()
+        if panel not in (self.flash_page, self.probe_pages) or panel.count():
+            return
+        try:
+            if panel is self.flash_page:
+                from app.ui.flash import FlashPanel
+                # J-Link flashing only needs the J-Link probe. A failed CAN
+                # probe/reconnect must not disable first-time programming on
+                # blank boards. Refuse only when CAN is online or controlling.
+                self.flash = FlashPanel(self.flash_available)
+                self.flash.can_off.clicked.connect(self.disconnect_can)
+                self.flash.running.connect(self.bar.tabs.setDisabled)
+                self.flash.running.connect(self.flash_running)
+                panel.addWidget(self.flash)
+            else:
+                from app.ui.wave_page import WavePage, PROBE_MODES
+                self.waves = [WavePage(name) for name in PROBE_MODES]
+                for page in self.waves:
+                    page.switch.connect(panel.setCurrentIndex)
+                    panel.addWidget(page)
+        except (ImportError, OSError) as exc:
+            note = W.QLabel(f"此功能无法加载，CAN 通信仍可使用。\n{exc}")
+            note.setAlignment(Qt.AlignCenter)
+            note.setTextFormat(Qt.PlainText)
+            panel.addWidget(note)
+
+    def flash_available(self):
+        """J-Link batch flashing is independent of CANable presence/discovery."""
+        return not (self.online or self.iap.active or self.busy or self.quitting)
+
+    def flash_running(self, running):
+        # Stop an offline CAN discovery/retry loop while SWD flashes the MCU.
+        # If CAN is online, flash_available() has already refused the start.
+        if running and not self.online and (self.worker or self.retry_usb):
+            self.disconnect_can()
+
     def detach_panel(self, index, point):
         tabs = self.bar.tabs
         if (self.quitting or index in self.floating or len(self.floating) >= len(self.panels)-1
                 or not 0 <= index < len(self.panels)):
             return
         page = self.panels[index]
+        self._load_optional(page)
         if self.focusWidget() in self.fields:
             field = self.focusWidget()
             field.setValue(field.value())
@@ -312,7 +350,7 @@ class Window(W.QWidget):
         shell.returned.connect(lambda: self.restore_panel(index))
         QShortcut("Esc", shell, activated=self.disarm)
         QShortcut("Ctrl+D", shell, activated=self.disconnect_can)
-        fallback = next(i for i in (0, 3, 1, 2, *range(4, len(self.panels))) if i not in self.floating)
+        fallback = next(i for i in (0, 4, 1, 2, 5, 3) if i not in self.floating)
         tabs.setCurrentIndex(fallback)
         tabs.setTabVisible(index, False)
         shell.show()
@@ -345,6 +383,7 @@ class Window(W.QWidget):
             field.setValue(field.value())
         if page is not self.parameters and 1 not in self.floating:
             self.parameters.cancel_scan()
+        self._load_optional(page)
         self.pages.setCurrentWidget(page)
         if page is self.control and self._exposed:
             render_linked(self.plots)
@@ -409,6 +448,8 @@ class Window(W.QWidget):
             msg, color = 'IAP 升级中', '#92dcd8'
         elif self.trace_mode:
             msg, color = NAMES[self.trace_mode]+"中", "#92dcd8"
+        elif self.switching and self.busy:
+            msg, color = self.detail, '#92dcd8'
         elif stale:
             msg, color = '反馈中断', '#f2b27a'
         elif self.busy:
@@ -452,6 +493,9 @@ class Window(W.QWidget):
         self.refresh()
 
     def toggle(self):
+        if self.flash and self.flash.job:
+            self.link_error = "请先停止批量烧录再连接 CAN"
+            return
         if self.worker:
             self.disconnect_can()
             return
@@ -565,13 +609,33 @@ class Window(W.QWidget):
                     self.choice.addItem(f"ID {node}",node)
                 self.choice.show()
                 self.choice.showPopup()
+            elif kind == "restarting":
+                self.switching = self.busy = True
+                self.detail = f"重启中 · 等待 ID {data}"
+                self.last = 0
+                self.timeline.reset()
+            elif kind == "address_ready":
+                if self.online and not link.closing.is_set():
+                    old = self.choice.findData(self.parameters.node)
+                    if old >= 0:
+                        self.choice.setItemText(old, f"ID {data}")
+                        self.choice.setItemData(old, data)
+                    for field in self.fields:
+                        field.setValue(0)
+                    link.resume_node(data)
+            elif kind == "address_failed":
+                self.manual_stop = True
+                self.retry_usb = self.online = self.busy = False
+                self.link_error = (f"ID {data} 未响应" if data else "改号未确认") + "，请重新连接"
+                self.setToolTip(self.link_error)
             elif kind == "switch_failed":
                 self.switching = False
                 W.QToolTip.showText(self.choice.mapToGlobal(self.choice.rect().bottomLeft()), data, self)
                 self.publish()
-            elif kind == "switched":
+            elif kind in ("switched", "renumbered"):
                 if not self.online or link.closing.is_set():
                     continue
+                renamed = kind == "renumbered"
                 node, boundary = data
                 link.samples.consumed = boundary
                 self.timeline.reset()
@@ -583,6 +647,10 @@ class Window(W.QWidget):
                     field.setValue(0)
                 self.iap.clear_image()
                 self._select_drive(node)
+                if renamed:
+                    self.busy = False
+                    self.parameters.values[0x2040].show_value(str(node))
+                    self.parameters.message(f"已回读确认 ID {node}")
                 self.publish()
             elif kind == "open":
                 self.online = not link.closing.is_set()
@@ -739,6 +807,12 @@ class Window(W.QWidget):
             self._sync_display()
 
     def closeEvent(self, event):
+        if self.flash and self.flash.job:
+            event.ignore()
+            if self.flash.start.isEnabled():
+                self.flash.toggle()
+            self.flash.job.finished.connect(self.close, Qt.UniqueConnection)
+            return
         self.retry_usb = False
         self.quitting = True
         self.bar.tabs.clear_preview()
@@ -763,12 +837,16 @@ def main():
     import os
     if "--sim" in sys.argv or "C3_TEST_SESSION" in os.environ:
         raise SystemExit("Unsupported launch mode")
-    window = Window(auto="--offline" not in sys.argv)
+    window = Window(auto="--offline" not in sys.argv and "--flash" not in sys.argv)
+    if "--flash" in sys.argv:
+        window.bar.tabs.setCurrentIndex(window.panels.index(window.flash_page))
     if "--jlink" in sys.argv:
         window.bar.tabs.setCurrentIndex(window.panels.index(window.probe_pages))
-        window.waves[0].start_preview()
-    from app.ui.session_bridge import SessionBridge
-    window.session_bridge = SessionBridge(window)
+        if window.waves:
+            window.waves[0].start_preview()
+    if "--flash" not in sys.argv:
+        from app.ui.session_bridge import SessionBridge
+        window.session_bridge = SessionBridge(window)
     window.show()
     sys.exit(app.exec())
 

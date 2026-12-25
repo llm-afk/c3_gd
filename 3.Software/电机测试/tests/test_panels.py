@@ -46,6 +46,24 @@ class PanelTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(tabs.currentIndex(), index)
 
+    def test_blank_target_releases_discovery(self):
+        self.win.retry_usb = True
+        self.switch(3)
+        self.link.closing.set.assert_called_once()
+        self.assertFalse(self.win.retry_usb)
+        self.assertFalse(self.win.flash.available())
+        self.link.process.is_alive.return_value = False
+        self.link.drain_events.return_value = []
+        self.win.poll()
+        self.assertTrue(self.win.flash.available())
+        self.assertIsNone(self.win.flash.job)
+
+    def test_live_can_is_not_disconnected_by_flash_tab(self):
+        self.event("open", (1, (1000000,4000000,.75,.65)))
+        self.switch(3)
+        self.link.closing.set.assert_not_called()
+        self.assertFalse(self.win.flash.available())
+
     def test_small_windows(self):
         w=self.win
         for width,height in ((500,340),(850,430),(1090,690)):
@@ -55,7 +73,7 @@ class PanelTests(unittest.TestCase):
             self.assertTrue(all(p.plot_rect().height()>25 for p in w.plots))
             self.assertGreater(w.sliders[0].width(),30)
             self.assertLessEqual(w.plots[-1].geometry().bottom(),w.control.height())
-        self.switch(4)
+        self.switch(5)
         self.assertTrue(w.motor_test.isVisible())
         self.link.request.assert_not_called()
 

@@ -104,6 +104,20 @@ class ParameterUITests(unittest.TestCase):
         widget = p.table.cellWidget(row, 5).findChild(QPushButton, name)
         QTest.mouseClick(widget, Qt.LeftButton)
 
+    def test_renumber_handoff(self):
+        self.connect()
+        self.win.fields[2].setValue(4)
+        self.event("restarting", 3)
+        self.assertIsNone(self.win.parameter_link())
+        self.event("address_ready", 3)
+        self.link.resume_node.assert_called_once_with(3)
+        self.event("renumbered", (3, 0))
+        self.assertEqual(self.page.values[0x2040].text(), "3")
+        self.assertEqual(self.win.values(), (0,)*5)
+        self.assertEqual(self.page.node, 3)
+        self.assertEqual(self.win.choice.currentData(), 3)
+        self.assertIs(self.win.parameter_link(), self.link)
+
     def test_columns_permissions_and_row_style(self):
         p = self.page
         table = p.table

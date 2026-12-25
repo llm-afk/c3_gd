@@ -610,7 +610,7 @@ class Canable:
         return dict(connected=self._started, serial_number=self.serial_number,
                     received_frames=self._rx_sequence)
 
-    def reconnect(self):
+    def reconnect(self, *, one_shot=None):
         """Reopen only the adapter selected by this session, never a remaining peer."""
         if self._last_open_options is None:
             raise RuntimeError("open the adapter before reconnecting")
@@ -619,7 +619,10 @@ class Canable:
         self.close()
         self._required_identity = identity
         try:
-            return self.open(**self._last_open_options)
+            options = self._last_open_options.copy()
+            if one_shot is not None:
+                options["one_shot"] = one_shot
+            return self.open(**options)
         finally:
             self._required_identity = None
 

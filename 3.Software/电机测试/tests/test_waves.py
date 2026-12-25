@@ -163,7 +163,7 @@ class WavePageTests(unittest.TestCase):
         self.window = Window(auto=False)
         self.addCleanup(self.window.close)
         self.window.timer.stop()
-        self.window.bar.tabs.setCurrentIndex(3)
+        self.window.bar.tabs.setCurrentIndex(4)
         self.window.show()
         self.app.processEvents()
         self.rtt, self.hss = self.window.waves
@@ -210,7 +210,7 @@ class WavePageTests(unittest.TestCase):
     def test_one_tab_independent_views(self):
         tabs = self.window.bar.tabs
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ["电机控制", "参数读写", "IAP 升级", "J-Link", "电机测试"])
+                         ["电机控制", "参数读写", "IAP 升级", "批量烧录", "J-Link", "电机测试"])
         self.hss.run.click()
         self.hss.chart.pause()
         snapshot = self.hss.chart.snapshot
@@ -594,13 +594,13 @@ class WavePageTests(unittest.TestCase):
         p, w = self.hss, self.window
         p.run.click()
         p.chart.place(p.chart.names[0], 0, False)
-        shell = self.tear_off(3)
+        shell = self.tear_off(4)
         self.assertIs(p.window(), shell)
         self.assertTrue(w.control.isVisible())
         self.assertTrue(p.isVisible())
         QTest.mouseDClick(p.chart, Qt.LeftButton)
         self.app.processEvents()
-        self.assertIn(3, w.floating)
+        self.assertIn(4, w.floating)
         snapshot = p.chart.snapshot
         self.assertIsNotNone(snapshot)
         QTest.mouseDClick(shell, Qt.LeftButton, Qt.NoModifier, QPoint(4, 4))
@@ -610,7 +610,7 @@ class WavePageTests(unittest.TestCase):
         self.assertIs(p.chart.snapshot, snapshot)
         self.assertTrue(p.timer.isActive())
         self.assertEqual(p.chart.groups, [[p.chart.names[0]]])
-        self.assertEqual(w.bar.tabs.currentIndex(), 3)
+        self.assertEqual(w.bar.tabs.currentIndex(), 4)
         self.assertIsNone(w.worker)
 
     def test_two_floating_panels_keep_tab_order(self):
@@ -618,13 +618,14 @@ class WavePageTests(unittest.TestCase):
         a = self.tear_off(0)
         b = self.tear_off(1)
         self.assertTrue(w.control.isVisible() and w.parameters.isVisible() and w.probe_pages.isVisible())
-        w.detach_panel(3, QPoint(50, 50))
+        w.detach_panel(4, QPoint(50, 50))
         self.assertTrue(w.iap.isVisible())
         w.detach_panel(2, QPoint(50, 50))
         self.assertTrue(w.motor_test.isVisible())
-        w.detach_panel(4,QPoint(50,50))
-        self.assertEqual(len(w.floating), 4)
-        w.floating[3].close()
+        w.detach_panel(5,QPoint(50,50))
+        self.assertEqual(len(w.floating), 5)
+        w.floating[5].close()
+        w.floating[4].close()
         w.floating[2].close()
         a.close()
         b.close()

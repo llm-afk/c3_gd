@@ -12,7 +12,7 @@ from app.communication.drive_status import ENABLE, DISABLE, CALIBRATE, IDENTIFY,
 from app.communication.channels import LatestTarget, SampleRing
 from app.communication.protocol import (ACK, FAULT_QUERY, FAULT_HEADER, command_bytes,
                                         feedback, is_control_response, target_bytes)
-from app.can_driver import CanEventError, Frame, open_can
+from app.can_driver import Bus, CanEventError, Frame, open_can
 
 
 _MOTION = (ENABLE, CALIBRATE, IDENTIFY)
@@ -206,8 +206,8 @@ def discover(bus, closing, candidates=range(1,128), wait=.002):
 
 # 仲裁速率、数据速率、仲裁采样点、数据采样点
 TIMINGS = (
-    (1_000_000, 4_000_000, .85, .80),
     (1_000_000, 4_000_000, .75, .65),
+    (1_000_000, 4_000_000, .85, .80),
     (1_000_000, 2_000_000, .80, .80),
     (1_000_000, 5_000_000, .80, .75),
     (500_000, 2_000_000, .80, .80),
@@ -229,7 +229,7 @@ def detect(factory, closing, serial=None, recovery=None, progress=None):
             if not attempt and recovery is not None and factory is open_can:
                 options["recover"] = True
             bus = factory(**options, bitrate=arb, data_bitrate=data, sample_point=sp,
-                          data_sample_point=dsp, one_shot=False)
+                          data_sample_point=dsp, one_shot=True)
         except ValueError:
             continue  # timing not representable by this adapter
         try:
@@ -239,6 +239,12 @@ def detect(factory, closing, serial=None, recovery=None, progress=None):
                 if not nodes or discover(bus, closing, nodes, .012) != nodes:
                     nodes = []
                     break
+            # Probe without retransmitting on a mismatched bus. Pin the
+            # adapter across the mode change and verify before any target PDO.
+            if nodes and not closing.is_set() and isinstance(bus, Bus):
+                bus.reconnect(one_shot=False)
+                if discover(bus, closing, nodes, .03) != nodes:
+                    nodes = []
         except CanEventError:
             nodes = []
         except Exception:

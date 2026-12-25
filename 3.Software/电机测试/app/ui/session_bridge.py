@@ -27,7 +27,8 @@ def snapshot(w):
                 pdo_tx_rx_hz=w.rate if live and feedback else None,
                 sdo_busy=bool(w.parameters.pending or w.parameters.scanning),
                 iap=dict(active=w.iap.active, percent=max(0,w.iap.bar.value()), message=w.iap.note.text()),
-                jlink=dict(source="preview", **{("hss" if page.hss else "rtt"):page.demo for page in w.waves}),
+                jlink={"source":"preview", "hss":False, "rtt":False,
+                       **{("hss" if page.hss else "rtt"):page.demo for page in w.waves}},
                 task_trace=w.task_window.summary() if getattr(w,"task_window",None) else None,
                 motor_test="reserved", link_error=w.link_error,
                 bench=bench_snapshot(now=now))

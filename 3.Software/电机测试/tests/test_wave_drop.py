@@ -18,7 +18,7 @@ class WaveDropTests(unittest.TestCase):
         self.window = Window(auto=False)
         self.addCleanup(self.window.close)
         self.window.timer.stop()
-        self.window.bar.tabs.setCurrentIndex(3)
+        self.window.bar.tabs.setCurrentIndex(4)
         self.window.show()
         self.app.processEvents()
         self.rtt, self.hss = self.window.waves

@@ -13,6 +13,7 @@ PANELS = (
                          '<circle cx="6" cy="5" r="2"/><circle cx="14" cy="15" r="2"/>'),
     ("parameters", "参数读写", '<path d="M3 4h1m4 0h9M3 10h1m4 0h9M3 16h1m4 0h9"/>'),
     ("iap", "IAP 升级", '<path d="M10 13V2m-5 5 5-5 5 5M3 12v5h14v-5"/>'),
+    ("flash", "批量烧录", '<path d="M5 5h10v10H5zM8 1v4m4-4v4M8 15v4m4-4v4M1 8h4m-4 4h4m10-4h4m-4 4h4"/>'),
     ("probe", "J-Link", '<path d="M1 11h4l3-8 4 14 3-8h4"/>'),
     ("test", "电机测试", '<path d="M3 15a8 8 0 1 1 14 0M10 11l4-5M5 16h10"/><circle cx="10" cy="11" r="1"/>'),
 )
@@ -158,12 +159,12 @@ class PanelBar(W.QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        narrow = self.width()<610
+        narrow = self.width()<730
         if narrow != getattr(self,"narrow",False):
             self.narrow = narrow
             for i,(_,_,paths) in enumerate(PANELS):
                 self.tabs.setTabIcon(i, QIcon() if narrow else _icon(paths))
-        compact = self.width()<835
+        compact = self.width()<950
         if compact != getattr(self,"compact",None):
             self.compact = compact
             self.tabs.setStyleSheet("QTabBar::tab {padding:0 5px;margin-right:1px;font-size:12px;}" if compact else "")
