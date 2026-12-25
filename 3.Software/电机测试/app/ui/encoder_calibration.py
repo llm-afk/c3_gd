@@ -91,7 +91,7 @@ class LiveWave(W.QWidget):
     """
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(148)
+        self.setFixedHeight(124)
         self.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Fixed)
         self.reset()
 
@@ -150,8 +150,8 @@ class LiveWave(W.QWidget):
                 (self.temps, ("电机", "驱动板"), ("#ff9d7a", "#80b7ff"), "℃", 60))):
             x0 = j * w + 49
             x1 = (j + 1) * w - 20
-            y0 = 36
-            y1 = h - 26
+            y0 = 32
+            y1 = h - 24
             label(j * w + 14, 18, ("单圈角度 · 10 kHz", "温度 · 60 s")[j])
             for i, name in enumerate(names):
                 val = data[-1][i + 1] if data else None
@@ -175,6 +175,7 @@ class LiveWave(W.QWidget):
             for i in range(len(names)):
                 path = None
                 last = None
+                pen = QPen(QColor(colors[i]), 1.4)
                 for row in data:
                     t, v = row[0], row[i + 1]
                     if t < end - span:
@@ -184,6 +185,11 @@ class LiveWave(W.QWidget):
                             (t - last[0] > (.35 if j else .012) or
                              (not j and abs(v - last[1]) > 180))))
                     if gap:
+                        # A wrap is a new polyline segment: draw the completed
+                        # segment before starting the next one (do not discard it).
+                        if path is not None:
+                            p.setPen(pen)
+                            p.drawPath(path)
                         path = None
                     if v is None:
                         continue
@@ -196,7 +202,7 @@ class LiveWave(W.QWidget):
                         path.lineTo(x, y)
                     last = (t, v)
                 if path is not None:
-                    p.setPen(QPen(QColor(colors[i]), 1.4))
+                    p.setPen(pen)
                     p.drawPath(path)
         p.end()
 
