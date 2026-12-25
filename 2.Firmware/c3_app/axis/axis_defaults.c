@@ -56,9 +56,9 @@ axis_current_cfg_t axis_current_cfg = {
     .modulation = 0.9f,
 #ifdef GD_CONSOLE
     // Compensate the sample -> compute -> preload -> latch delay in inverse Park.
-    // 100 us inverse-Park delay compensation. The 100..200 us sweep showed
-    // 175 us slightly lower ripple, but 100 us is the selected production default.
-    .pwm_delay_s = 0.0001f,
+    // 175 us inverse-Park delay compensation (selected production default
+    // from the 100..200 us low-ripple sweep).
+    .pwm_delay_s = 0.000175f,
 #else
     .pwm_delay_s = 0.0f,
 #endif
