@@ -1,4 +1,8 @@
 #include "axis_current_loop.h"
+#ifdef C3_RTT_OBS
+#include "axis_rtt_obs.h"
+extern volatile float gd_bus_raw;
+#endif
 
 axis_current_cmd_t axis_current_cmd;
 axis_current_fb_t axis_current_fb;
@@ -152,8 +156,27 @@ void axis_current_loop(void)
     /* 电压矢量限幅，回算差值抑制积分饱和。 */
     const axis_dq_t applied_v = axis_limit_dq(request_v, fb->vbus_v * voltage_scale);
     axis_current_voltage_v = applied_v;
-    integral_v.d += kaw.d * (applied_v.d - request_v.d);
-    integral_v.q += kaw.q * (applied_v.q - request_v.q);
+    const float aw_d = kaw.d * (applied_v.d - request_v.d);
+    const float aw_q = kaw.q * (applied_v.q - request_v.q);
+    integral_v.d += aw_d;
+    integral_v.q += aw_q;
+#ifdef C3_RTT_OBS
+    axis_rtt_obs.theta_e = fb->theta_e;
+    axis_rtt_obs.omega_e_rad_s = fb->omega_e_rad_s;
+    axis_rtt_obs.vbus_v = fb->vbus_v;
+    axis_rtt_obs.vbus_raw_v = gd_bus_raw;
+    axis_rtt_obs.id_measured_a = current.d;
+    axis_rtt_obs.iq_measured_a = current.q;
+    axis_rtt_obs.vd_request_v = request_v.d;
+    axis_rtt_obs.vq_request_v = request_v.q;
+    axis_rtt_obs.vd_applied_v = applied_v.d;
+    axis_rtt_obs.vq_applied_v = applied_v.q;
+    axis_rtt_obs.integral_d_v = integral_v.d;
+    axis_rtt_obs.integral_q_v = integral_v.q;
+    axis_rtt_obs.antiwindup_d_v = aw_d;
+    axis_rtt_obs.antiwindup_q_v = aw_q;
+    axis_rtt_obs.flags = C3_RTT_OBS_VALID;
+#endif
 
     /* 延迟补偿只作用于逆 Park。 */
     const uint16_t pwm_angle = axis_advance_angle(fb->theta_e, omega * angle_scale);

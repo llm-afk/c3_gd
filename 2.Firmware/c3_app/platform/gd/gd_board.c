@@ -19,6 +19,9 @@ enum { BOARD_COMMISSIONED = 0 };
 #endif
 #include "sys_led.h"
 #include "encoder_input.h"
+#ifdef C3_RTT_OBS
+#include "axis_rtt_obs.h"
+#endif
 #include <math.h>
 #include "FreeRTOS.h"
 #include "task.h"
@@ -911,6 +914,9 @@ void TIMER0_Channel_IRQHandler(void)
     capture_pair();
 #endif
     axis_fast_loop();
+#ifdef C3_RTT_OBS
+    axis_rtt_obs_emit();
+#endif
 #ifdef GD_ENC_HOLD
     capture_enc_hold();
 #endif
@@ -1017,6 +1023,9 @@ void TIMER0_Channel_IRQHandler(void)
 #endif
 void Peripherals_Init(void)
 {
+#ifdef C3_RTT_OBS
+    axis_rtt_obs_init();
+#endif
     gd_reset_flags = RCU_RSTSCK;
     rcu_periph_clock_enable(RCU_AF);
     rcu_periph_clock_enable(RCU_GPIOA);

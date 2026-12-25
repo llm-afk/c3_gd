@@ -11,6 +11,9 @@ bool gd_axis_permit(void){return gd_permit;}
 #endif
 #include "axis_sampling.h"
 #include "axis_trace.h"
+#ifdef C3_RTT_OBS
+#include "axis_rtt_obs.h"
+#endif
 #include <math.h>
 #include <stdatomic.h>
 
@@ -460,10 +463,16 @@ static void control(const axis_cmd_t *cmd)
     const float limit = axis_cfg.mit_limit_nm;
     axis_current_cmd.iq = axis_torque_to_iq(axis_clamp(torque, -limit, limit),
                                             axis_current_cfg.current_limit_a);
+#ifdef C3_RTT_OBS
+    axis_rtt_obs.iq_ref_base_a = axis_current_cmd.iq;
+#endif
 #ifdef GD_CONSOLE
     axis_current_cmd.iq = axis_voltage_iq_limit(axis_current_cmd.iq,
                                                 axis_current_fb.omega_e_rad_s,
                                                 axis_current_fb.vbus_v);
+#endif
+#ifdef C3_RTT_OBS
+    axis_rtt_obs.iq_ref_limited_a = axis_current_cmd.iq;
 #endif
 }
 
@@ -803,6 +812,9 @@ void axis_fast_control(void)
 {
     static unsigned previous, age;
     ++fb.fast_tick;
+#ifdef C3_RTT_OBS
+    axis_rtt_obs.flags = 0;
+#endif
 #ifdef GD_SWEEP
     gd_sweep_clock(fb.fast_tick);
 #endif
