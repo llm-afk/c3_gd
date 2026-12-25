@@ -138,7 +138,7 @@ void axis_encoder_calib_loop(void){
             unsigned i=s-FIT;
             if(r.n[i]<30){abort_scan(AXIS_CALIB_FIT_ERROR);return;}
             int q=r.sum[i]*64/r.n[i];
-            if(mag(q)>23301 || mag(q)*poles>233016u){abort_scan(AXIS_CALIB_FIT_ERROR);return;}
+            if(mag(q)>AXIS_ENCODER_FIT_LIMIT_Q6 || mag(q)*poles>AXIS_ENCODER_FIT_LIMIT_ELEC_Q6){abort_scan(AXIS_CALIB_FIT_ERROR);return;}
             if(rev)q=(q+positive.error_q6[i])/2;
             if((i && q-lut->error_q6[i-1]>=32768) ||
                (i==127 && lut->error_q6[0]-q>=32768)){
@@ -203,7 +203,7 @@ void axis_encoder_calib_loop(void){
         }
         unsigned before=r.peak[0]>r.peak[1]?r.peak[0]:r.peak[1];
         unsigned after=r.peak[2]>r.peak[3]?r.peak[2]:r.peak[3];
-        if(after>364 || after*poles>3640u || after>before+5){abort_scan(AXIS_CALIB_FIT_ERROR);return;}
+        if(after>AXIS_ENCODER_FIT_LIMIT_Q6/64 || after*poles>AXIS_ENCODER_FIT_LIMIT_ELEC_Q6/64 || after>before+5){abort_scan(AXIS_CALIB_FIT_ERROR);return;}
         lut->c_reverse=r.forward_c<0;
         o->state=AXIS_ENCODER_CALIB_DONE;
     }

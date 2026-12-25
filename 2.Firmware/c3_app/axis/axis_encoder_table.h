@@ -7,8 +7,12 @@
 
 #ifdef GD_CONSOLE
 enum { AXIS_ENCODER_POINTS = 128 };
+// GD joint calibration accepts up to ~3.5 mechanical deg (35 electrical at
+// 10 pole pairs). The legacy 64-point path keeps its 2 deg / 20 elec limit.
+enum { AXIS_ENCODER_FIT_LIMIT_Q6 = 40960, AXIS_ENCODER_FIT_LIMIT_ELEC_Q6 = 409600 };
 #else
 enum { AXIS_ENCODER_POINTS = 64 };
+enum { AXIS_ENCODER_FIT_LIMIT_Q6 = 23301, AXIS_ENCODER_FIT_LIMIT_ELEC_Q6 = 233016 };
 #endif
 
 typedef struct {
@@ -47,15 +51,15 @@ static inline bool axis_encoder_table_valid(const axis_encoder_table_t *table, u
         const int v = table->pair_q6[j];
         margin += (unsigned)(v < 0 ? -v : v);
     }
-    if (margin > 233016u / (poles ? poles : 1u)) return false;
+    if (margin > AXIS_ENCODER_FIT_LIMIT_ELEC_Q6 / (poles ? poles : 1u)) return false;
     if (table->length != AXIS_ENCODER_POINTS) return false;
     for (unsigned i = 0; i < AXIS_ENCODER_POINTS; i++) {
         const int v = table->error_q6[i];
 #ifdef GD_CONSOLE
         if(table->error_q6[(i+1)&127]-v>=512*64)return false;
 #endif
-        // 与制表上限一致，最大 20 电角度。
-        if (((unsigned)(v < 0 ? -v : v) + margin) * poles > 233016u) return false;
+        // 与制表上限一致：GD 最大约 35 电角度（3.5 机械度）；旧路径 20 电角度。
+        if (((unsigned)(v < 0 ? -v : v) + margin) * poles > AXIS_ENCODER_FIT_LIMIT_ELEC_Q6) return false;
     }
     return true;
 }
