@@ -31,6 +31,8 @@ class EncoderCalibrationTests(unittest.TestCase):
             self.assertTrue(page.go.isEnabled())
             self.assertFalse(page.stop_btn.isEnabled())
             self.assertEqual([p[0] for p in page.profile()], [2, 2])
+            self.assertIsNotNone(page.live_wave)
+            self.assertGreaterEqual(page.live_wave.minimumHeight(), 108)
         finally:
             page.timer.stop()
             page.deleteLater()

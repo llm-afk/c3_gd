@@ -9,13 +9,14 @@ import multiprocessing as mp
 import os
 import queue
 import time
+from collections import deque
 from pathlib import Path
 from math import log
 
 import numpy as np
 from PySide6 import QtWidgets as W
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from matplotlib import rcParams
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
@@ -80,6 +81,124 @@ def ntc(raw, beta):
     if 16 <= raw <= 4079:
         return 1 / (1 / 298.15 + log(raw / (4095 - raw)) / beta) - 273.15
     return None
+
+
+class LiveWave(W.QWidget):
+    """Real-time single-turn A/B/C angle and temperature waveforms.
+
+    Mirrors the standalone fixture's bottom strip: 3 seconds at 10 kHz for
+    single-turn angle, 60 seconds for motor/driver board temperature.
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(148)
+        self.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Fixed)
+        self.reset()
+
+    def reset(self):
+        self.angle = []
+        self.samples = np.empty((0, 4))
+        self.temps = deque(maxlen=650)
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update()
+
+    def update_data(self, ts, motor, driver, part):
+        self.temps.append((ts, ntc(motor, 3950), ntc(driver, 3900)))
+        m = np.frombuffer(part, dtype="<u2").reshape(-1, 10)
+        if len(m):
+            vals = m[:, 5:8].astype(float) * 360 / 65536
+            vals[(m[:, 8, None] & [1, 2, 4]) == 0] = np.nan
+            t = np.frombuffer(part, "<u4")[::5] / 1e6
+            self.samples = np.concatenate(
+                [self.samples, np.column_stack((t, vals))])[-30000:]
+            n = len(self.samples)
+            stride = max(1, n // max(300, self.width() // 2))
+            v = self.samples[:n // stride * stride, 1:].reshape(-1, stride, 3)
+            left = np.arange(len(v))[:, None] * stride
+            indices = np.unique(np.concatenate(
+                [left, left + stride - 1, left + v.argmin(1), left + v.argmax(1)], axis=1))
+            self.angle = [
+                [None if a != a else a for a in row]
+                for row in self.samples[np.union1d(indices, [n - 1])].tolist()
+            ]
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(BG))
+        w = self.width() / 2
+        h = self.height()
+        if w < 180 or h < 108:
+            p.end()
+            return
+
+        def label(x, y, s, color="#9fb1c5", align="w"):
+            p.setPen(QColor(color))
+            fm = p.fontMetrics()
+            if align == "e":
+                x -= fm.horizontalAdvance(s)
+            elif align == "center":
+                x -= fm.horizontalAdvance(s) / 2
+            p.drawText(int(x), int(y), s)
+
+        for j, (data, names, colors, unit, span) in enumerate((
+                (self.angle, ("ABC"), LANE_COLORS, "°", 3),
+                (self.temps, ("电机", "驱动板"), ("#ff9d7a", "#80b7ff"), "℃", 60))):
+            x0 = j * w + 49
+            x1 = (j + 1) * w - 20
+            y0 = 36
+            y1 = h - 26
+            label(j * w + 14, 18, ("单圈角度 · 10 kHz", "温度 · 60 s")[j])
+            for i, name in enumerate(names):
+                val = data[-1][i + 1] if data else None
+                label(j * w + 132 + i * (w - 146) / len(names), 18,
+                      name + " " + ("--" if val is None else f"{val:.1f}{unit}"),
+                      colors[i])
+            lo, hi = 0, 360
+            if j:
+                vals = [v for row in data for v in row[1:] if v is not None]
+                lo = min([20] + vals) // 5 * 5
+                hi = max(lo + 15, (max([30] + vals) // 5 + 1) * 5)
+            end = data[-1][0] if data else 0
+            for k in range(4):
+                y = y1 - (y1 - y0) * k / 3
+                p.setPen(QColor(GRID))
+                p.drawLine(int(x0), int(y), int(x1), int(y))
+                label(x0 - 5, y + 4, f"{lo + (hi - lo) * k / 3:.0f}", align="e")
+                label(x0 + (x1 - x0) * k / 3, y1 + 15,
+                      f"{(k - 3) * span // 3} s" if k < 3 else "最新",
+                      align="center")
+            for i in range(len(names)):
+                path = None
+                last = None
+                for row in data:
+                    t, v = row[0], row[i + 1]
+                    if t < end - span:
+                        continue
+                    gap = (v is None or
+                           (last is not None and
+                            (t - last[0] > (.35 if j else .012) or
+                             (not j and abs(v - last[1]) > 180))))
+                    if gap:
+                        path = None
+                    if v is None:
+                        continue
+                    x = x1 + (t - end) * (x1 - x0) / span
+                    y = y1 - (v - lo) * (y1 - y0) / (hi - lo)
+                    if path is None:
+                        path = QPainterPath()
+                        path.moveTo(x, y)
+                    else:
+                        path.lineTo(x, y)
+                    last = (t, v)
+                if path is not None:
+                    p.setPen(QPen(QColor(colors[i]), 1.4))
+                    p.drawPath(path)
+        p.end()
 
 
 class EncoderCalibrationPage(W.QWidget):
@@ -238,6 +357,8 @@ class EncoderCalibrationPage(W.QWidget):
         self.canvas.setStyleSheet(f"background:{BG}")
         cl.addWidget(self.canvas)
         root.addWidget(self.chart_panel, 1)
+        self.live_wave = LiveWave()
+        root.addWidget(self.live_wave)
         self._make_graphs()
 
     def _make_graphs(self):
@@ -441,6 +562,7 @@ class EncoderCalibrationPage(W.QWidget):
         self.success = False
         self.mtp_result = ""
         self._reset_plots()
+        self.live_wave.reset()
         self.live_label.setText("实时角度：—    电机温度：—    驱动板温度：—")
         self._set_banner("准备连接 J-Link    ·    请保持供电和连接")
         self.note.setText("正在核对目标，请勿断开供电或 J-Link。")
@@ -590,6 +712,10 @@ class EncoderCalibrationPage(W.QWidget):
 
     def _live(self, payload):
         ts, motor, driver, part = payload
+        try:
+            self.live_wave.update_data(ts, motor, driver, part)
+        except Exception:
+            pass
         try:
             m = np.frombuffer(part, dtype="<u2").reshape(-1, 10)
             if len(m):
