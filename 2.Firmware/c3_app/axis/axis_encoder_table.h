@@ -10,9 +10,13 @@ enum { AXIS_ENCODER_POINTS = 128 };
 // GD joint calibration accepts up to ~3.5 mechanical deg (35 electrical at
 // 10 pole pairs). The legacy 64-point path keeps its 2 deg / 20 elec limit.
 enum { AXIS_ENCODER_FIT_LIMIT_Q6 = 40960, AXIS_ENCODER_FIT_LIMIT_ELEC_Q6 = 409600 };
+// A/B fused-vs-primary gap accepted by both calibration and runtime fusion.
+// 1536 counts = 8.4375 mechanical degrees; previous 1456 was exceeded by 1 code.
+enum { AXIS_ENCODER_FUSION_GAP_LIMIT = 1536 };
 #else
 enum { AXIS_ENCODER_POINTS = 64 };
 enum { AXIS_ENCODER_FIT_LIMIT_Q6 = 23301, AXIS_ENCODER_FIT_LIMIT_ELEC_Q6 = 233016 };
+enum { AXIS_ENCODER_FUSION_GAP_LIMIT = 1456 };
 #endif
 
 typedef struct {

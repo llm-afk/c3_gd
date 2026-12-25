@@ -200,7 +200,7 @@ bool gd_rotor_step(axis_encoder_fb_t *f)
     uint16_t a=axis_encoder_cfg.pri_reverse?-f->pair.a:f->pair.a;
     uint16_t b=(lut->reverse_b?-f->pair.b:f->pair.b)+lut->b_offset;
     int gap=(int16_t)(b-a);
-    if(gap>1456 || gap< -1456){gd_rotor_reset();return false;}
+    if(gap>AXIS_ENCODER_FUSION_GAP_LIMIT || gap< -AXIS_ENCODER_FUSION_GAP_LIMIT){gd_rotor_reset();return false;}
     uint16_t raw=a+gap/2;
     f->pri_raw=axis_encoder_cfg.pri_reverse?-raw:raw;
     uint16_t corrected=axis_encoder_table_correct(lut,raw);

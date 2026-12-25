@@ -128,7 +128,7 @@ void axis_encoder_calib_loop(void){
         int gap=delta(v,u);
         uint16_t fused=u+gap/2;
         int err=delta(fused,lut->origin+ref);
-        if(mag(gap)>1456 || mag(err)>1456 || mag(err)*poles>14563u){abort_scan(AXIS_CALIB_TRAVEL_ERROR);return;}
+        if(mag(gap)>AXIS_ENCODER_FUSION_GAP_LIMIT || mag(err)>1456 || mag(err)*poles>14563u){abort_scan(AXIS_CALIB_TRAVEL_ERROR);return;}
         if(s>=TRAIN && s<FIT){
             unsigned bin=((uint16_t)(fused-lut->origin+256))>>9;
             r.sum[bin]+=err;r.n[bin]++;
