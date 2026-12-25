@@ -3,11 +3,23 @@ import tempfile,threading,unittest
 from unittest.mock import patch
 import sys
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[3]/'3.Software/编码器校准工装'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[3]/'3.Software/编码器校准'))
 import station as S
 from station import Path,struct,np
 from curves import Turns
 import probe as P
+
+class ProfileTest(unittest.TestCase):
+    def test_axis_readback(self):
+        params=((2,172),(1,172))
+        row=[0]*38
+        row[20]=0x01ac02ac
+        self.assertTrue(S.profile_matches(row,params,3))
+        row[20]^=0x300
+        self.assertFalse(S.profile_matches(row,params,3))
+        self.assertTrue(S.profile_matches(row,params,2))
+        row[20]^=1<<16
+        self.assertFalse(S.profile_matches(row,params,2))
 
 class Fake:
     def __init__(self):
@@ -35,6 +47,14 @@ class Fake:
     def target(self,j,uid):S.check(uid==self.uid,'UID')
     images=staticmethod(P.images)
 class Bench(unittest.TestCase):
+    def test_bus_filtered_display_and_trip(self):
+        for raw in range(4096):
+            word=(raw<<16)|1302
+            self.assertTrue(S.bus_ok(word))
+            self.assertEqual(S.bus_ok((1302<<16)|raw),20*40950 < raw*1023 < 70*40950)
+            self.assertAlmostEqual(S.display_bus(word),1302*102.3/4095)
+        self.assertAlmostEqual(S.display_bus(792),792*102.3/4095)
+
     def test_ntc_monitor_only(self):
         s=[0]*38
         s[1],s[11],s[12],s[13],s[15],s[16],s[29]=9000,1302,4095,2025,2048,3,1<<31
@@ -119,18 +139,24 @@ class Bench(unittest.TestCase):
         self.assertIn('100%',labels[2])
 
     def test_spectrum_reference(self):
+        self.check_spectrum(1)
+
+    def test_a_spectrum(self):
+        self.check_spectrum(0)
+
+    def check_spectrum(self,lane):
         from curves import Spectrum,PERIOD
         from matplotlib.figure import Figure
-        chart=Spectrum(Figure().subplots())
-        turns=Turns()
+        chart=Spectrum(Figure().subplots(),lane)
+        turns=Turns(lane)
         i=np.arange(PERIOD*101)
         data=np.zeros((len(i),10),dtype='<u2')
         data.view('<u4')[:,0]=i*100
-        data[:,8]=2
+        data[:,8]=1<<lane
         data[51*PERIOD:,8]|=32
         data[:,4]=np.rint((i%100)*65536/100)
         y=i*.36+85+np.where(i<51*PERIOD,4,1)*np.sin(4*np.pi*i/PERIOD)
-        data[:,6]=np.rint((y%360)*65536/360)
+        data[:,5+lane]=np.rint((y%360)*65536/360)
         for row in np.split(data,101):turns.turn(row)
         ref=turns.base_spectrum
         self.assertIs(ref,turns.dense[50])
@@ -248,33 +274,88 @@ class Bench(unittest.TestCase):
             self.assertIn('mtp_close',events)
             if sent:self.assertIn({0:'未知',2:'待核实',4:'拒绝'}[reply],events['mtp_result'])
 
-    def test_external_identity_and_restore(self):
-        gate=S.StartGate()
-        gate.external=True
-        def run():
-            S.cycle(self.j,self.j,self.path,lambda msg:None,threading.Event(),gate,None)
-        with patch('station.time.sleep'),patch('station.stream'):
-            with self.assertRaisesRegex(RuntimeError,'254D5336'):run()
-            self.assertEqual(self.j.writes,0)
-            self.j.uid=S.EXTERNAL_UID
-            run()
-            self.assertEqual(self.j.writes,2)
-            self.assertEqual(self.j.flash_data,self.j.old)
+    def test_optional_open_motor_ntc(self):
+        for lane in (0,1):
+            row=[0]*38
+            row[0]=S.fixture_magic(lane)
+            row[13]=2025
+            for raw in (4000,4074,4095):
+                row[12]=raw
+                self.assertTrue(S.start_temperature_ok(row))
+                row[13]=4095
+                self.assertFalse(S.start_temperature_ok(row))
+                row[13]=2025
+            for raw in (0,816,2700,3999,4096):
+                row[12]=raw
+                self.assertFalse(S.start_temperature_ok(row))
 
-    def test_external_temp(self):
-        row=[0]*38
-        row[0]=S.EXTERNAL_MAGIC
-        row[12:14]=[4095,2025]
-        self.assertTrue(S.start_temperature_ok(row))
-        for idx,val in [(0,0x31434645),(12,3999),(13,827),(13,2700)]:
-            bad=row.copy()
-            bad[idx]=val
-            self.assertFalse(S.start_temperature_ok(bad))
+    def test_require_board_ntc(self):
+        for lane in (0,1):
+            row=[0]*38
+            row[0]=S.fixture_magic(lane)
+            row[12:14]=[2010,2025]
+            self.assertTrue(S.start_temperature_ok(row))
+            for raw in (0,827,2700,4095):
+                row[13]=raw
+                self.assertFalse(S.start_temperature_ok(row))
 
     def test_stream(self):
-        for mask in [7,2,6,5,0,3]:
+        self.check_stream(1)
+
+    def test_a_stream(self):
+        self.check_stream(0)
+
+    def test_dual_stream(self):
+        self.check_stream(2)
+
+    def test_dual_manual(self):
+        row=[S.fixture_magic(2),130000,6,0,4,13,13,34,34,0,0,1305,1588,1842,3334,0,3,1,0x080606,0,0x80008,*([0x20002,0]*4),*([0]*9)]
+        self.assertEqual(S.dual_candidates(row),3)
+        for k,val in [(3,1),(5,15),(6,14),(7,50),(8,18),(9,8),(15,2),(17,0),(19,1),(20,8),(21,0x220002),(22,8),(29,1)]:
+            bad=row.copy();bad[k]=val
+            self.assertEqual(S.dual_candidates(bad),0)
+        for i in (0,1):
+            mix=row.copy()
+            mix[5+i]=12;mix[7+i]=50;mix[9+i]=8
+            self.assertEqual(S.dual_candidates(mix),3^(1<<i))
+        for choice in (-1,1,2,3):
+            folder=self.path/str(choice);folder.mkdir()
+            (folder/'status.bin').write_bytes(S.STAT.pack(*row))
+            gate=S.StartGate();gate.request=3;gate.decision=0
+            sent=[];events={}
+            class Clock:
+                t=0
+                def monotonic(self):return self.t
+                time=monotonic
+                def sleep(self,n):self.t+=max(n,.1)
+            class Device(Fake):
+                values=row.copy()
+                def rtt_read(self,ch,n):
+                    if ch:return b''
+                    self.values[1]+=200
+                    if sent:self.values[20]=0x2080208
+                    return S.STAT.pack(*self.values)
+                def rtt_write(self,ch,data):sent.append(data[2]);return 4
+            def emit(k,v):
+                events[k]=v
+                if k=='mtp_prompt':gate.decision=choice
+            with patch('station.time',Clock()):
+                S.offer_mtp(Device(),folder,lambda _:None,threading.Event(),gate,emit,tuple(row),'test')
+            self.assertEqual(sent,[0xd0|choice] if choice>0 else [])
+            self.assertEqual(events['mtp_prompt'][-1],3)
+            if sent:self.assertIn('待核实',events['mtp_result'])
+
+    def test_a_register_gap(self):
+        data=np.zeros((100,10),dtype='<u2')
+        data[:,8]=7
+        data[4,8]=8|6
+        self.assertIn('正常',S.rates(data.tobytes(),7)[0])
+
+    def check_stream(self,lane):
+        target=lane+1
+        for mask in [7,1,2,6,5,0,3]:
             folder=self.path/str(mask);folder.mkdir()
-            gate=S.StartGate();gate.external=mask==3;sent=[]; events=[]
+            gate=S.StartGate();gate.lane=lane;sent=[]; events=[]
             class Clock:
                 t=0
                 def monotonic(self):return self.t
@@ -290,20 +371,26 @@ class Bench(unittest.TestCase):
                         return m.tobytes()
                     done=self.tick>=50000 and sent
                     state=4 if done else 3 if sent else 0
-                    return S.STAT.pack(S.EXTERNAL_MAGIC if gate.external else 0x31434645,self.tick,state,int(state==3),mask,3,12 if done else 3,2,50 if done else 2,0,8,1320,4095 if gate.external else 2010,2120,0,0,3,int(state!=3),0x080606,0,8,*([50,8]*4),*([0]*9))
+                    magic=(0x33434645,0x31434645,0x35434645)[lane]
+                    fields=[3,3,2,2,0,0]
+                    for i in range(2):
+                        if target&(1<<i):
+                            fields[i+4]=8
+                            if done:fields[i]=12;fields[i+2]=50
+                    return S.STAT.pack(magic,self.tick,state,int(state==3),mask,*fields,1320,2010,2120,0,0,3,int(state!=3),0x080606,0,8,*([50,8]*4),*([0]*9))
                 def rtt_write(self,ch,d):sent.append(d[2]);return 4
             stop=threading.Event()
             def show(k,x):
                 events.append(k)
                 if k=='ready':
-                    self.assertEqual(x,mask&2 if gate.valid else 0)
+                    self.assertEqual(x,mask&target if gate.valid else 0)
                     if x:gate.request=x
-                    elif 'channels' in events and not mask&2:stop.set()
+                    elif 'channels' in events and (mask&target)!=target:stop.set()
             with patch('station.time',Clock()):
-                if mask&2:
+                if (mask&target)==target:
                     S.stream(RTT(),folder,lambda v:None,stop,gate,show)
-                    self.assertEqual(sent[0],0x42 if gate.external else 2)
-                    self.assertEqual(sent.count(0x42 if gate.external else 2),1)
+                    self.assertEqual(sent[0],target)
+                    self.assertEqual(sent.count(target),1)
                     self.assertIn('done',events)
                 else:
                     with self.assertRaisesRegex(RuntimeError,'停止'):

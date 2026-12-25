@@ -5,6 +5,7 @@ import numpy as np
 from curves import COLORS
 
 def ntc(raw,beta):
+    if beta==3950 and raw>=4000:return None
     if 16<=raw<=4079:
         return 1/(1/298.15+log(raw/(4095-raw))/beta)-273.15
 

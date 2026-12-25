@@ -1,4 +1,4 @@
-"""B relative error for the fixture's 10 pole pairs and 100 Hz command."""
+"""Single-lane relative error for the fixture's 10 pole pairs and 100 Hz command."""
 import numpy as np
 from station import rows
 COLORS=['#008682','#d76824','#7355bd']
@@ -36,15 +36,16 @@ class RollingFFT:
         return np.abs(np.fft.rfft((y-y.mean())*HANN)[1:len(HZ)+1])*(2/HANN.sum())
 
 class Spectrum:
-    def __init__(self,ax):
+    def __init__(self,ax,lane=1,compact=False):
+        self.compact=compact
         self.ax=ax
-        ax.set(xlim=(0,600),ylim=(0,1),xticks=np.arange(0,601,50),ylabel='幅值 (°)')
-        ax.set_title('B 误差频谱   ·   频率 (Hz)   /   5 秒 · 0.2 Hz',loc='left',fontsize=10,color='#17384b')
+        ax.set(xlim=(0,600),ylim=(0,1),xticks=np.arange(0,601,100 if compact else 50),ylabel='幅值 (°)')
+        ax.set_title('AB'[lane]+(' 频谱 (Hz)' if compact else ' 误差频谱   ·   频率 (Hz)   /   5 秒 · 0.2 Hz'),loc='left',fontsize=9 if compact else 10,color='#17384b')
         self.info=ax.set_title('等待连续 50 圈',loc='right',fontsize=9,color='#a84c16')
         self.reference,=ax.plot([],[],color='#7292aa',lw=1.6,label='校准前')
-        self.line,=ax.plot([],[],color=COLORS[1],lw=1.45,label='当前')
+        self.line,=ax.plot([],[],color=COLORS[lane],lw=1.45,label='当前')
         ax.legend(loc='upper right',ncol=2,frameon=False,fontsize=9,borderaxespad=.25)
-        self.dots,=ax.plot([],[],'o',color=COLORS[1],ms=4)
+        self.dots,=ax.plot([],[],'o',color=COLORS[lane],ms=4)
 
     def update(self,amps,baseline=None):
         self.reference.set_data(*((HZ,baseline) if baseline is not None else ([],[])))
@@ -59,6 +60,10 @@ class Spectrum:
         peaks=np.flatnonzero((amps>=.005)&(amps>np.r_[0,amps[:-1]])&(amps>=np.r_[amps[1:],0]))
         top=peaks[np.argsort(-amps[peaks])[:3]]
         self.dots.set_data(HZ[top],amps[top])
+        if self.compact:
+            self.info.set_fontsize(8)
+            self.info.set_text('   '.join(f'{HZ[i]/TURN_HZ:g}阶 {amps[i]:.2f}°' for i in top) or '各频点 < 0.005°')
+            return
         self.info.set_text('     '.join(f'{HZ[i]/TURN_HZ:g}阶  {HZ[i]:g} Hz  {amps[i]:.2f}°' for i in top) or '各频点 < 0.005°')
 
 
@@ -72,7 +77,9 @@ def mark_request(ax,history):
     return True
 
 class Turns:
-    def __init__(self):
+    def __init__(self,lane=1):
+        self.lane=lane
+        self.name='AB'[lane]
         self.pending=bytearray()
         self.n=0
         self.drive_ma=0
@@ -112,17 +119,17 @@ class Turns:
     def turn(self,m):
         self.drive_ma=max(self.drive_ma,int(m[:,9].max()))
         flags=m[:,8]
-        valid=(flags&2)!=0
+        valid=(flags&(1<<self.lane))!=0
         if valid.sum()<PERIOD-10:
             self.skipped+=1;return
         x=np.unwrap(m[:,4].astype(float),period=65536)*36/65536
-        y=m[:,6].astype(float)*360/65536
+        y=m[:,5+self.lane].astype(float)*360/65536
         if abs(x[-1]-x[0]-360*(PERIOD-1)/PERIOD)>.03:
             self.skipped+=1;return
         if self.origin is None:
             self.direction=np.sign(np.diff(np.unwrap(y[valid],period=360)).sum())
             if not self.direction:return
-            # Fixed baseline, interpolated B zero relative to the first command turn.
+            # Fixed baseline, interpolated encoder zero relative to the first command turn.
             j=np.flatnonzero((np.diff(y)*self.direction < -180)&valid[1:]&valid[:-1])
             if not len(j):return
             k=j[0];a,b=(y[k]-360,y[k+1]) if self.direction>0 else (y[k],y[k+1]-360)
@@ -154,24 +161,24 @@ class Turns:
     def save(self,path):
         if not self.history:return
         import csv
-        with (path/'B-summary.csv').open('w',newline='',encoding='utf-8-sig') as out:
+        with (path/f'{self.name}-summary.csv').open('w',newline='',encoding='utf-8-sig') as out:
             table=csv.writer(out)
             table.writerow(['阶段','完整圈数','末段圈数','末段单圈峰值中位数_deg','末段最大值_deg','全段最大值_deg'])
             for phase in ['基线','校准','验证']:
                 v=[row[2] for row in self.history if row[1]==phase]
                 if v:table.writerow([phase,len(v),len(v[-50:]),round(float(np.median(v[-50:])),4),round(max(v[-50:]),4),round(max(v),4)])
-        with (path/'B-spectrum.csv').open('w',newline='',encoding='utf-8-sig') as f:
+        with (path/f'{self.name}-spectrum.csv').open('w',newline='',encoding='utf-8-sig') as f:
             w=csv.writer(f)
             w.writerow(['tick_us','阶段']+[f'{i}阶_{i*TURN_HZ:.0f}Hz_deg' for i in ORDERS])
             for item,amps in zip(self.history,self.spectra):
                 w.writerow([item[0],item[1],*np.round(amps,6)])
-        with (path/'B-spectrum-0.2Hz.csv').open('w',newline='',encoding='utf-8-sig') as f:
+        with (path/f'{self.name}-spectrum-0.2Hz.csv').open('w',newline='',encoding='utf-8-sig') as f:
             w=csv.writer(f)
             w.writerow(['window_end_us','阶段']+[f'{i:g}Hz_deg' for i in HZ])
             for item,amps in zip(self.history,self.dense):
                 if amps is not None:
                     f.write(f'{item[0]+PERIOD*100},{item[1]},'+(','.join(['%.6f']*len(amps)) % tuple(amps))+'\n')
-        with (path/'B-turns.csv').open('w',newline='',encoding='utf-8-sig') as f:
+        with (path/f'{self.name}-turns.csv').open('w',newline='',encoding='utf-8-sig') as f:
             w=csv.writer(f)
             w.writerow(['tick_us','阶段','峰值_deg','峰峰值_deg']+[f'{i}°' for i in range(360)])
             for t,p,a,b,y in self.history:w.writerow([t,p,a,b,*np.round(y,4)])
@@ -180,11 +187,11 @@ class Turns:
         rcParams['font.family']='Microsoft YaHei'
         fig=Figure(figsize=(11,8),layout='constrained')
         a,mid,b=fig.subplots(3)
-        Spectrum(mid).update(self.dense[-1],self.base_spectrum)
-        for item,c in [(self.base,'#647f90'),(self.latest,COLORS[1])]:
+        Spectrum(mid,self.lane).update(self.dense[-1],self.base_spectrum)
+        for item,c in [(self.base,'#647f90'),(self.latest,COLORS[self.lane])]:
             if item is not None:
                 a.plot(np.arange(360)+.5,item[-1],color=c,label=f'{item[1]}   {item[2]:.2f}°')
-        a.set(xlim=(0,360),ylabel='B 相对误差 (°)',xlabel='参考机械角 (°)',title=f'B / U1    {self.drive_ma/1000:g} A    600 rpm    相对强拖指令')
+        a.set(xlim=(0,360),ylabel=self.name+' 相对误差 (°)',xlabel='参考机械角 (°)',title=f'{self.name} / U{2-self.lane}    {self.drive_ma/1000:g} A    600 rpm    相对强拖指令')
         a.legend()
         b.plot([(it[0]-self.history[0][0])/1e6 for it in self.history],[it[2] for it in self.history],color=COLORS[1])
         mark_request(b,self.history)

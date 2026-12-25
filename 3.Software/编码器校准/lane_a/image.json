@@ -1,0 +1,29 @@
+{
+  "optional_motor_open": 4000,
+  "profile_version": 1,
+  "id_a": 10,
+  "rpm": 600,
+  "hz": 10000,
+  "initial_b_ctrl": 0,
+  "manual_b_mtp": 0,
+  "manual_ab_mask": 0,
+  "mask": 1,
+  "initial_a_ctrl": 8,
+  "ctrl": 24,
+  "voltage": [
+    20,
+    70
+  ],
+  "vbus_lpf_hz": 100,
+  "vbus_trip_source": "filtered",
+  "vbus_word11": "raw_hi16_filtered_lo16",
+  "words": 38,
+  "gain": [
+    "0xB4",
+    "0xB4",
+    "0x00"
+  ],
+  "rtt": 536889232,
+  "boot_size": 1911,
+  "sha256": "f19d853649fdaee2cf26ce4d21f095f29bd52164d1b2f1deac4aae7a6f505ce5"
+}

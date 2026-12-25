@@ -130,9 +130,10 @@ bool kth_read_bc_parallel(uint32_t *b,uint32_t *c)
 #include "kth_dma.h"
 #endif
 
-// KTH7115 section 7.6: exactly 24 clocks under one B select. No device ACK.
+#include "fixture_lane.h"
+// KTH7115 section 7.6: exactly 24 clocks under one encoder select. No device ACK.
 // The motor and DMA scan have been permanently parked before entering here.
-static bool mtp_b_send24(void){
+static bool mtp_send24(unsigned i){
     static const uint8_t bytes[]={0x22,0x55,0xaa};
     bus_setup(SPI0,true);
     spi_disable(SPI0);
@@ -143,7 +144,7 @@ static bool mtp_b_send24(void){
        (SPI_CTL0(SPI0)&SPI_CTL0_FF16))return false;
     uint32_t start=kth_cycles();
     bool ok=true;
-    GPIO_BC(GPIOA)=GPIO_PIN_15;
+    GPIO_BC(devices[i].port)=devices[i].cs;
     interval();
     for(unsigned n=0;n<3;n++){
         if(!ready(SPI0,SPI_STAT_TBE,SPI_STAT_TBE,start,6000u)){ok=false;break;}
@@ -153,36 +154,36 @@ static bool mtp_b_send24(void){
     }
     ok=ok && ready(SPI0,SPI_STAT_TRANS,0,start,6000u);
     interval();
-    GPIO_BOP(GPIOA)=GPIO_PIN_15;
+    GPIO_BOP(devices[i].port)=devices[i].cs;
     return ok;
 }
-static bool b_matches(uint8_t addr,uint8_t value,uint8_t mask){
+static bool matches_reg(unsigned i,uint8_t addr,uint8_t value,uint8_t mask){
     uint8_t v;
-    return kth_read_reg(KTH_B,addr,&v)==KTH_OK && (v&mask)==value;
+    return kth_read_reg(i,addr,&v)==KTH_OK && (v&mask)==value;
 }
-static bool b_profile(void){
-    return b_matches(0x19,6,255) && b_matches(0x11,0xb4,255) &&
-           b_matches(0x12,1,7) && b_matches(0x0d,0x88,255) &&
-           b_matches(6,0,255) && b_matches(7,0,127);
+static bool profile_ok(unsigned i){
+    return matches_reg(i,0x19,6,255) && matches_reg(i,0x11,profile_value(i,1),255) &&
+           matches_reg(i,0x12,profile_value(i,0),7) && matches_reg(i,0x0d,0x88,255) &&
+           matches_reg(i,6,0,255) && matches_reg(i,7,0,127);
 }
-unsigned fixture_b_program(void){
-    static bool used;
-    if(used || !stopped || gd_sweep_active() || (TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN))return 4;
-    used=true;
+unsigned fixture_program(unsigned i){
+    static unsigned used;
+    if(i>1 || !FIX_ENABLED(i) || (used&(1u<<i)) || !stopped || gd_sweep_active() || (TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN))return 4;
+    used|=1u<<i;
     register_gap();
     bus_setup(SPI0,false);
-    if(!b_profile() || !b_matches(0x16,0,255) || !b_matches(0x72,0,0xf0))return 4;
+    if(!profile_ok(i) || !matches_reg(i,0x16,0,255) || !matches_reg(i,0x72,0,0xf0))return 4;
     uint32_t rx;
-    if(!kth_transfer(KTH_B,0x20240101u,&rx) ||
-       !kth_transfer(KTH_B,0x33160800u,&rx) || !b_matches(0x16,8,255) ||
+    if(!kth_transfer(i,0x20240101u,&rx) ||
+       !kth_transfer(i,0x33160800u,&rx) || !matches_reg(i,0x16,8,255) ||
        gd_sweep_active() || (TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN)){
-        kth_transfer(KTH_B,0x20241231u,&rx);
+        kth_transfer(i,0x20241231u,&rx);
         return 4;
     }
-    return mtp_b_send24()?1:5;
+    return mtp_send24(i)?1:5;
 }
-bool fixture_b_finish(void){
+bool fixture_finish(unsigned i){
     uint32_t rx;
     bus_setup(SPI0,false);
-    return kth_transfer(KTH_B,0x20241231u,&rx) && b_matches(0x16,8,255) && b_profile();
+    return kth_transfer(i,0x20241231u,&rx) && matches_reg(i,0x16,8,255) && profile_ok(i);
 }

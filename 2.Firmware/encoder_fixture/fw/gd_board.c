@@ -1,3 +1,4 @@
+#include "fixture_lane.h"
 #include "gd32c10x.h"
 #include "gd_board.h"
 #include "kth.h"
@@ -110,7 +111,7 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
     Platform_RtosFail();
 }
 
-bool fixture_b_register_slot(void){return latest.channel[KTH_B].status==KTH_DISABLED;}
+bool fixture_register_slot(unsigned i){return latest.channel[i].status==KTH_DISABLED;}
 static bool board_read(unsigned i, uint16_t *angle)
 {
     if (!(latest.usable & (1u << i))) return false;
@@ -141,7 +142,16 @@ static void currents(axis_phase_current_t *out)
     out->ib = (2048.f - analog[1]) * scale;
     out->ic = (2048.f - analog[2]) * scale;
 }
-static float bus(void) { return analog[3] * (3.3f * 31.f / 4095.f); }
+#include "fixture_vbus.h"
+_Static_assert(AXIS_FAST_HZ == 10000u, "Recalculate bus LPF coefficient");
+static fixture_lpf_t bus_lpf;
+// One fast-loop sample feeds control and UV/OV. Diagnostics retain raw ADC.
+static volatile float bus_counts;
+static float bus(void) { return bus_counts * (3.3f * 31.f / 4095.f); }
+volatile bool fixture_motor_seen;
+bool fixture_motor_absent(void) {
+    return !fixture_motor_seen && fixture_motor_open(analog[4]);
+}
 static float motor(void) {
     return gd_motor_temp(analog[4],GD_MOTOR_R25);
 }
@@ -175,11 +185,11 @@ static void pwm_enable(bool enable)
     else if (trip!=AXIS_FAULT_NONE) pre=GATE_TRIPPED;
 #ifdef GD_CONSOLE
     else if (!gd_ident_active()) pre=GATE_INACTIVE;
-    else if (!FIXTURE_EXTERNAL && !isfinite(motor())) pre=GATE_MOTOR_NTC;
+    else if (!fixture_motor_absent() && !isfinite(motor())) pre=GATE_MOTOR_NTC;
     else if (!isfinite(driver())) pre=GATE_DRIVER_NTC;
 #elif defined(GD_SWEEP)
     else if (!gd_sweep_active()) pre=GATE_INACTIVE;
-    else if (!FIXTURE_EXTERNAL && !isfinite(motor())) pre=GATE_MOTOR_NTC;
+    else if (!fixture_motor_absent() && !isfinite(motor())) pre=GATE_MOTOR_NTC;
     else if (!isfinite(driver())) pre=GATE_DRIVER_NTC;
 #else
     else if (!BOARD_COMMISSIONED) pre=GATE_LOCKED;
@@ -875,9 +885,11 @@ void TIMER0_Channel_IRQHandler(void)
         if(adc>hi)hi=adc;
         diag10[7]=lo|(hi<<16);
     }
+    if(!fixture_motor_open(analog[4])) fixture_motor_seen=true;
     // 10k dividers, B3950 motor and B3900 board. Round the 80 C boundary toward earlier shutdown.
     if(gd_sweep_active() && (!fixture_motor_input(analog[4]) ||
         analog[5]<=473 || analog[5]>=2700))shut_down(AXIS_FAULT_CONFIG);
+    bus_counts = fixture_lpf_step(&bus_lpf, analog[3]);
     axis_fast_loop();
 #ifdef GD_ENC_HOLD
     capture_enc_hold();

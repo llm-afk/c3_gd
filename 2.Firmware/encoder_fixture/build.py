@@ -2,11 +2,16 @@
 from pathlib import Path
 import subprocess,shutil,tempfile,sys,json,hashlib,zipfile
 here=Path(__file__).resolve().parent
-external='--external-254d' in sys.argv
-if external:sys.argv.remove('--external-254d')
+lane_a='--lane-a' in sys.argv
+if lane_a:sys.argv.remove('--lane-a')
+dual='--lane-ab' in sys.argv
+if dual:sys.argv.remove('--lane-ab')
+if dual and lane_a:raise SystemExit('select one calibration mode')
+if any(arg.startswith('-') for arg in sys.argv[1:]):raise SystemExit('usage: build.py [--lane-a | --lane-ab] [source]')
 src=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else here.parent
-out=here.parents[1]/'3.Software/编码器校准工装'
-if external:out=out/'external_254d'
+out=here.parents[1]/'3.Software/编码器校准'
+if lane_a:out=out/'lane_a'
+if dual:out=out/'lane_ab'
 def change(file,*pairs):
  t=file.read_text(encoding='utf-8-sig')
  for a,b in pairs:
@@ -21,21 +26,24 @@ with tempfile.TemporaryDirectory() as temp:
  subprocess.run(['git','apply','--whitespace=nowarn',here/'base.patch'],cwd=root,check=True)
  app=root/'c3_app'
  shutil.copytree(here/'extra',app,dirs_exist_ok=True)
- change(root/'gd/gd.mk',('--repo .',f'--repo "{src.as_posix()}"'))
+ # Keep Unicode worktree paths out of the MinGW command line.
+ change(root/'tools/package_bin.py',('git_output(repo, "rev-parse", "HEAD")',
+        f'git_output({ascii(str(src))}, "rev-parse", "HEAD")'))
  for file in (here/'fw').glob('*'):
   if file.suffix in ['.h','.c']:shutil.copyfile(file,app/'platform/gd'/file.name)
- if external:
-  # This fixture has a separate winding trip. Keep board NTC and all other trips.
-  change(app/'axis/axis_protection.c',
-    ('    active = ntc_trip(active, f->motor_c, c->motor_trip_c, AXIS_FAULT_TEMPERATURE);',
-     '    // Winding protection is external on this fixture only.'))
-  change(root/'gd/gd.mk',('-DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1','-DFIXTURE_EXTERNAL_254D -DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1'))
+ if dual:
+  change(root/'gd/gd.mk',('-DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1','-DFIXTURE_AB -DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1'))
+ if lane_a:
+  change(root/'gd/gd.mk',('-DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1','-DFIXTURE_A -DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1'))
  change(root/'gd/gd.mk',('-DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=8 -DGD_KTH_B_AXIS=8','-DGD_SCOPE_200 -DGD_DRAG_ABC -DGD_KTH_ENABLE_A=1 -DGD_KTH_A_AXIS=6 -DGD_KTH_B_AXIS=6'))
  change(app/'app/main.c',('static void main_task','#include "fixture.h"\nstatic void main_task'),
  ('        sys_can_tick(xTaskGetTickCount());','        fixture_poll();'),
  ('    com_can_init();',''),('        TASK(com_can_task,    can_stack,    2),',''),
  ('        TASK(sys_params_task, params_stack, 1),',''),('    static StackType_t can_stack[384];',''),('    static StackType_t params_stack[512];',''))
  change(app/'app/sys_params.c',('    if (state != COLD) return sys_fb.calibrated;','    state=IDLE; return false; // Fixture uses compile-time settings only.'))
+ # Apply only to the temporary fixture build, keeping raw telemetry unchanged.
+ change(app/'axis/axis_protection.c',
+  ('    active = ntc_trip(active, f->motor_c,', '    extern _Bool fixture_motor_absent(void);\n    if (!fixture_motor_absent()) active = ntc_trip(active, f->motor_c,'))
  change(app/'axis/axis.c',
   ('if (fb.state==AXIS_SWEEP) gd_sweep_end(fault!=AXIS_FAULT_NONE);','if (fb.state==AXIS_SWEEP) { extern volatile uint32_t diag10[8]; diag10[5]=1u<<31|((uint32_t)fault<<16)|(uint32_t)result; gd_sweep_end(fault!=AXIS_FAULT_NONE); }'),
   ('} else if (changed || cmd->state != fb.state) {','} else if (changed || cmd->state != fb.state) { extern volatile uint32_t diag10[8]; if(fb.state==AXIS_SWEEP) diag10[6]|=0x10000000u|((unsigned)changed<<24)|((unsigned)cmd->state<<16);'))
@@ -49,6 +57,8 @@ with tempfile.TemporaryDirectory() as temp:
   else:image=boot.ljust(8192,b'\xff')+file.read_bytes()
  syms=subprocess.check_output(['arm-none-eabi-nm',file.with_suffix('.elf')],text=True)
  addr=next(int(s.split()[0],16) for s in syms.splitlines() if s.endswith(' _SEGGER_RTT'))
+ marker=b'GDABGAIN'+bytes([1,180,1,180])
+ assert image[8192:-39].count(marker)==1,'gain profile not unique'
  out.mkdir(exist_ok=True)
  (out/'fixture.bin').write_bytes(image)
- (out/'image.json').write_text(json.dumps(dict(**({'external_uid':'254D53364836510454483342'} if external else {}),id_a=20,rpm=600,hz=10000,initial_b_ctrl=8,manual_b_mtp=1,mask=2,ctrl=24,voltage=[20,70],words=38,gain=['0xB4','0xB4','0x00'],rtt=addr,boot_size=len(boot),sha256=hashlib.sha256(image).hexdigest()),indent=2))
+ (out/'image.json').write_text(json.dumps(dict(optional_motor_open=4000,profile_version=1,id_a=10,rpm=600,hz=10000,initial_b_ctrl=0 if lane_a else 8,manual_b_mtp=int(not lane_a),manual_ab_mask=3 if dual else 0,mask=3 if dual else 1 if lane_a else 2,initial_a_ctrl=8 if lane_a or dual else 0,ctrl=24,voltage=[20,70],vbus_lpf_hz=100,vbus_trip_source="filtered",vbus_word11="raw_hi16_filtered_lo16",words=38,gain=['0xB4','0xB4','0x00'],rtt=addr,boot_size=len(boot),sha256=hashlib.sha256(image).hexdigest()),indent=2))

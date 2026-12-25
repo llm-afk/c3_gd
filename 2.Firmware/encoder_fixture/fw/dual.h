@@ -1,3 +1,4 @@
+#include "fixture_lane.h"
 #include "gd_sweep.h"
 // Only in this one-shot XY bench target. Only A/B can issue a calibration transaction.
 volatile uint32_t cal[2][16],request_xy,cancel_xy;
@@ -7,6 +8,11 @@ volatile uint32_t live_regs[2][60]; // 16 valid count/value, errors, event count
 
 
 volatile unsigned fixture_c;
+// One tagged read-only parameter block in the temporary App, verified before boot.
+static const uint8_t xy_profile[12] = {'G','D','A','B','G','A','I','N',1,0xb4,1,0xb4};
+static unsigned profile_value(unsigned i,unsigned field){
+ return ((const volatile uint8_t *)xy_profile)[8+2*i+field];
+}
 static void init_xy(void){
  for(unsigned i=0;i<3;i++){
   uint8_t v,s,g,p,m;
@@ -15,7 +21,10 @@ static void init_xy(void){
    continue;
   }
   if((v&~8u)||(s&48)||p!=(i==2?8:6)||gd_sweep_active()||(TIMER_CCHP(TIMER0)&TIMER_CCHP_POEN)){if(i<2)cal[i][0]=14;continue;}
-  uint8_t regs[]={0x16,0x11,0x12,0x0d}, vals[]={i==1?8u:0u,i==0?0xB4u:i==1?0xB4u:0u,(m&248u)|1,i==2?0x66:0x88};
+  unsigned axis=i<2?profile_value(i,0):1;
+  unsigned gain=i<2?profile_value(i,1):0;
+  if(axis!=1 && axis!=2){if(i<2)cal[i][0]=14;continue;}
+  uint8_t regs[]={0x16,0x11,0x12,0x0d}, vals[]={FIX_ENABLED(i)?8u:0u,gain,(m&248u)|axis,i==2?0x66:0x88};
   uint32_t rx;
   bool ok=kth_transfer(i,0x20240101u,&rx);
   for(unsigned k=0;k<4 && ok;k++)ok=kth_transfer(i,0x33000000u|((unsigned)regs[k]<<16)|((unsigned)vals[k]<<8),&rx);
@@ -27,24 +36,24 @@ static void init_xy(void){
   if(i==2){fixture_c=ok;continue;}
   if(!ok){if(i<2)cal[i][0]=14;continue;}
   v=vals[0];g=vals[1];m=vals[2];
-  cal[i][10]=0;cal[i][1]=8;cal[i][2]=s;cal[i][3]=g;cal[i][12]=p;
+  cal[i][10]=0;cal[i][1]=8;cal[i][2]=s;cal[i][3]=g|(axis<<8);cal[i][12]=p;
   cal[i][5]=v;cal[i][7]=s;
-  cal[i][0]=(v==(i==1?8u:0u) && !(s&48) && p==6)?3:14;
+  cal[i][0]=(v==(FIX_ENABLED(i)?8u:0u) && !(s&48) && p==6)?3:14;
  }
 }
 static void next_xy(unsigned i){
- if(i!=1)return;
+ if(!FIX_ENABLED(i))return;
  volatile uint32_t *l=cal[i];
  unsigned st=l[0],cmd=0;
 
  bool run=gd_sweep_active() && !cancel_xy;
  if(st==3 && (request_xy&(1u<<i)) && run && !l[4])st=4;
- // Only B may write. Separate unlock, 0x08 and 0x18 with angle slots.
+ // Only the target may write. Separate unlock, 0x08 and 0x18 with angle slots.
  if(st>=4 && st<=7 && !run){
   l[13]=14;
   st=st==4?14:st==5?10:8;
  }
- // A register transfer occupies one B angle slot. Never schedule two in succession.
+ // A register transfer occupies one target angle slot. Never schedule two in succession.
  if(cmd_xy[i][0] && st>=4 && st<=11 && st!=7){
     l[0]=st;cmd_xy[i][0]=cmd_xy[i][1]=0;return;
  }
@@ -122,7 +131,7 @@ static void ack_xy(unsigned i,bool ok,uint32_t frame){
    l[7]=v;
    if(l[5]!=24 || (v&0xc0u) || a==0){l[13]=14;l[0]=8;cancel_xy=1;break;}
    l[8]|=1u<<a;
-   if(a==2){l[13]=13;l[0]=8;cancel_xy=1;}
+   if(a==2){l[13]=13;l[0]=8;if(FIX_MASK!=3u)cancel_xy=1;}
    if(a==3){
      if(!(l[8]&2u)){l[13]=14;l[0]=8;cancel_xy=1;}
      else if(!l[14]++)l[15]=count_xy[i];
